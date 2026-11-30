@@ -137,6 +137,27 @@ export class Session {
 		if (due.getTime() - now.getTime() <= LEARN_AHEAD_MS) this.learning.push({ id, due: due.getTime() });
 	}
 
+	/**
+	 * Adds cards that became due (or were added) since the session started, skipping ones it already holds.
+	 * Reviews go ahead of new cards; new cards go to the end.
+	 */
+	add(ids: string[], isNew: (id: string) => boolean): number {
+		const known = new Set([...this.queue, ...this.learning.map((l) => l.id)]);
+		let added = 0;
+		for (const id of ids) {
+			if (known.has(id)) continue;
+			known.add(id);
+			added++;
+			if (isNew(id)) {
+				this.queue.push(id);
+				continue;
+			}
+			const firstNew = this.queue.findIndex(isNew);
+			this.queue.splice(firstNew < 0 ? this.queue.length : firstNew, 0, id);
+		}
+		return added;
+	}
+
 	/** Cram mode: missed cards go to the back. */
 	pushBack(id: string): void {
 		this.queue.push(id);

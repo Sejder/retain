@@ -77,6 +77,23 @@ describe("Session", () => {
 		expect(ses.next(NOW)).toBeNull();
 	});
 
+	it("adds cards that fall due mid-session, reviews before new cards", () => {
+		const isNew = (id: string) => id.startsWith("n");
+		const ses = new Session(["r1", "n1", "n2"]);
+		expect(ses.next(NOW)).toBe("r1");
+		ses.requeue("r1", new Date(NOW.getTime() + 60_000), NOW);
+		// r1 is already in learning and n1 is still queued, so only r2 and n3 are new to the session.
+		expect(ses.add(["r1", "r2", "n1", "n3"], isNew)).toBe(2);
+		expect([ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW)]).toEqual([
+			"r2",
+			"n1",
+			"n2",
+			"n3",
+			"r1",
+		]);
+		expect(ses.add([], isNew)).toBe(0);
+	});
+
 	it("puts cards back at the front for undo", () => {
 		const ses = new Session(["a", "b", "c"]);
 		const a = ses.next(NOW)!;

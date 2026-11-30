@@ -84,7 +84,17 @@ export class ReviewView {
 		return true;
 	}
 
+	/** Pulls in cards that fell due, or were added to notes, since the session started. */
+	private refill(): number {
+		if (this.mode !== "review") return 0;
+		const now = new Date();
+		const { store, db } = this.plugin;
+		const ids = buildReviewQueue(store, this.filter, now, db.settings.newPerDay, localDate(now));
+		return this.session.add(ids, (id) => store.isNew(id));
+	}
+
 	private nextCard(): void {
+		this.refill();
 		let id = this.session.next(new Date());
 		// Skip cards deleted from their notes since the session started.
 		while (id !== null && !this.plugin.store.live.has(id)) id = this.session.next(new Date());
@@ -188,6 +198,14 @@ export class ReviewView {
 				text: this.mode === "cram" ? "You went through every card." : "Nothing else is due in this deck.",
 			});
 			new ButtonRow(done).button("Back to decks", true, () => this.modal.showDecks());
+			// Keep checking so cards falling due while this screen is open show up without reopening.
+			if (this.mode === "review") {
+				this.component.registerInterval(
+					window.setInterval(() => {
+						if (this.refill()) this.nextCard();
+					}, 30_000),
+				);
+			}
 			return;
 		}
 

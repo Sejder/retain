@@ -128,7 +128,7 @@ export class ReviewView {
 			const snap = store.snapshot(card.id);
 			const wasNew = store.isNew(card.id);
 			const { card: next, revlog } = scheduler.grade(store.getFsrs(card.id, now), now, rating);
-			store.applyReview(card.id, next, revlog);
+			snap.logEntry = store.applyReview(card.id, next, revlog);
 			if (wasNew) store.bumpNew(card.deck, localDate(now));
 			this.session.requeue(card.id, next.dueAt, now);
 			this.undoStack.push({ id: card.id, snap });

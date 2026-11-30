@@ -1,7 +1,7 @@
 import { Rating, State } from "ts-fsrs";
 import type { ParsedCard } from "./parser";
 import type { FsrsCard, FsrsRevlog, MemoryState, PastReview } from "./scheduler";
-import { DEFAULT_SETTINGS, RetainSettings } from "./settings";
+import { DEFAULT_SETTINGS, RetainSettings, sanitizeSettings } from "./settings";
 
 /** FSRS-7 card with dates as ISO strings, as kept in data.json. The card id is the key it's stored under. */
 export type StoredFsrs = Omit<FsrsCard, "cardId" | "dueAt" | "lastReviewAt"> & { dueAt: string; lastReviewAt: string | null };
@@ -55,7 +55,8 @@ export interface LiveCard extends ParsedCard {
 export interface Snapshot {
 	id: string;
 	stored?: StoredCard;
-	logLength: number;
+	/** The log entry the graded review added, removed again on undo. */
+	logEntry?: LogEntry;
 	newToday: RetainData["newToday"];
 }
 
@@ -71,7 +72,7 @@ export function emptyData(): RetainData {
 export function normalizeData(raw: unknown): RetainData {
 	const d = (raw ?? {}) as Partial<RetainData>;
 	return {
-		settings: { ...DEFAULT_SETTINGS, ...(d.settings ?? {}) },
+		settings: sanitizeSettings(d.settings),
 		cards: d.cards ?? {},
 		log: d.log ?? [],
 		newToday: d.newToday ?? { date: "", count: {} },
@@ -194,6 +195,38 @@ export function convertLegacy(
 	};
 }
 
+/** When a card was last reviewed, for picking the newer of two copies. */
+function lastReviewed(c: StoredCard): number {
+	const t = isLegacy(c.fsrs) ? c.fsrs.last_review : c.fsrs.lastReviewAt;
+	return t ? new Date(t).getTime() : 0;
+}
+
+/**
+ * Merges a copy of data.json changed elsewhere (e.g. synced from another device) into `local`, in place.
+ * Per card the more recently reviewed copy wins; the logs are combined; settings come from `remote`.
+ * Local log entries keep their identity, so undo still finds them.
+ */
+export function mergeData(local: RetainData, remote: RetainData): void {
+	for (const [id, r] of Object.entries(remote.cards)) {
+		const l = local.cards[id];
+		if (!l || lastReviewed(r) > lastReviewed(l)) local.cards[id] = r;
+	}
+	const key = (e: LogEntry) => `${e.id}|${e.review}`;
+	const have = new Set(local.log.map(key));
+	const added = remote.log.filter((e) => !have.has(key(e)));
+	if (added.length) {
+		local.log.push(...added);
+		local.log.sort((a, b) => (a.review < b.review ? -1 : a.review > b.review ? 1 : 0));
+	}
+	const ln = local.newToday;
+	const rn = remote.newToday;
+	if (rn.date > ln.date) local.newToday = rn;
+	else if (rn.date === ln.date) {
+		for (const [deck, n] of Object.entries(rn.count)) ln.count[deck] = Math.max(ln.count[deck] ?? 0, n);
+	}
+	local.settings = remote.settings;
+}
+
 /**
  * Owns data.json state plus the in-memory index of cards present in the vault.
  * Review state is keyed by a hash of the question, so notes never contain metadata.
@@ -204,22 +237,39 @@ export class CardStore {
 
 	constructor(public data: RetainData) {}
 
-	/** Updates the index for one note and carries review state over edits, moves and renames. */
-	reconcileFile(path: string, parsed: ParsedCard[], now = new Date()): void {
+	/**
+	 * Updates the index for one note and carries review state over edits, moves and renames.
+	 * `edited` names a card just rewritten through the editor, so its history follows the new text
+	 * whatever else matches it.
+	 */
+	reconcileFile(path: string, parsed: ParsedCard[], now = new Date(), edited?: { from: string; question: string }): void {
 		this.clearLive(path);
 		const { cards: stored } = this.data;
 
 		const seen = new Map<string, number>();
+		const pathHash = hashId(path);
 		const cards: LiveCard[] = parsed.map((p) => {
 			const base = hashId(p.question);
 			const n = (seen.get(base) ?? 0) + 1;
 			seen.set(base, n);
-			let id = n > 1 ? `${base}-${n}` : base;
-			// Same question in another note: keep both, distinguished by path.
-			if (this.live.has(id)) id = `${id}-${hashId(path)}`;
+			const plain = n > 1 ? `${base}-${n}` : base;
+			// The same question in another note gets an id suffixed with this note's path. Which note keeps
+			// the plain id follows the stored history, not scan order, so states never swap between notes.
+			const suffixed = `${plain}-${pathHash}`;
+			const ownedElsewhere = this.live.has(plain) || (stored[plain] !== undefined && stored[plain].path !== path);
+			const id = stored[suffixed]?.path === path || ownedElsewhere ? suffixed : plain;
 			return { ...p, id, path };
 		});
 		const ids = new Set(cards.map((c) => c.id));
+
+		if (edited && stored[edited.from]) {
+			const c = cards.find((c) => c.question === edited.question);
+			if (c && c.id !== edited.from && (!stored[c.id] || stored[c.id].orphanedAt)) {
+				// The new text may match a card deleted earlier; the edited card's own history wins.
+				if (stored[c.id]) this.discard(c.id);
+				this.moveState(edited.from, c.id);
+			}
+		}
 
 		const vanished = Object.keys(stored).filter(
 			(id) => stored[id].path === path && !ids.has(id) && !this.live.has(id),
@@ -302,8 +352,15 @@ export class CardStore {
 		return this.byFile.has(path);
 	}
 
-	/** Deletes review state for cards orphaned longer than `days`. Review log entries are kept for stats. */
+	/**
+	 * After a full scan: marks cards no note contains anymore (deleted or untagged while Obsidian was
+	 * closed) as orphaned, then deletes review state for cards orphaned longer than `days`.
+	 * Review log entries are kept for stats.
+	 */
 	pruneOrphans(now = new Date(), days = ORPHAN_DAYS): number {
+		for (const [id, s] of Object.entries(this.data.cards)) {
+			if (!this.live.has(id)) s.orphanedAt ??= now.toISOString();
+		}
 		let n = 0;
 		for (const [id, s] of Object.entries(this.data.cards)) {
 			if (s.orphanedAt && now.getTime() - new Date(s.orphanedAt).getTime() > days * DAY_MS) {
@@ -312,6 +369,12 @@ export class CardStore {
 			}
 		}
 		return n;
+	}
+
+	/** Drops an orphan's state; its log entries stay for stats under an id nothing else will use. */
+	private discard(id: string): void {
+		delete this.data.cards[id];
+		for (const e of this.data.log) if (e.id === id) e.id = `${id}~deleted`;
 	}
 
 	/** Moves review state (and its log) from one id to another, e.g. after editing a question. */
@@ -364,7 +427,8 @@ export class CardStore {
 		return this.isNew(id) ? null : new Date((this.data.cards[id].fsrs as StoredFsrs).dueAt);
 	}
 
-	applyReview(id: string, card: FsrsCard, log: FsrsRevlog): void {
+	/** Saves a graded card and logs the review. Returns the log entry, for undo. */
+	applyReview(id: string, card: FsrsCard, log: FsrsRevlog): LogEntry {
 		const c = this.live.get(id);
 		const prev = this.data.cards[id];
 		this.data.cards[id] = {
@@ -372,15 +436,19 @@ export class CardStore {
 			path: c?.path ?? prev?.path ?? "",
 			question: c?.question ?? prev?.question ?? "",
 			deck: c?.deck ?? prev?.deck ?? "default",
+			// Graded after it was deleted from its note: still due for pruning.
+			...(c ? {} : { orphanedAt: prev?.orphanedAt ?? log.reviewTime.toISOString() }),
 		};
-		this.data.log.push({
+		const entry: LogEntry = {
 			id,
 			rating: log.rating,
 			state: log.state,
 			review: log.reviewTime.toISOString(),
 			due: log.dueAt.toISOString(),
 			scheduledDays: log.scheduledDays,
-		});
+		};
+		this.data.log.push(entry);
+		return entry;
 	}
 
 	newCountToday(deck: string, today: string): number {
@@ -397,7 +465,6 @@ export class CardStore {
 		return {
 			id,
 			stored: s ? structuredClone(s) : undefined,
-			logLength: this.data.log.length,
 			newToday: structuredClone(this.data.newToday),
 		};
 	}
@@ -405,7 +472,8 @@ export class CardStore {
 	restore(snap: Snapshot): void {
 		if (snap.stored) this.data.cards[snap.id] = snap.stored;
 		else delete this.data.cards[snap.id];
-		this.data.log.length = snap.logLength;
+		const i = snap.logEntry ? this.data.log.lastIndexOf(snap.logEntry) : -1;
+		if (i >= 0) this.data.log.splice(i, 1);
 		this.data.newToday = snap.newToday;
 	}
 

@@ -140,6 +140,11 @@ describe("block cards", () => {
 		expect(qa("::\nA")).toEqual([]);
 	});
 
+	it("leaves a tag line right above the card out of the question", () => {
+		const cards = parseNote("#flashcards\nWhat is X?\n::\nY", opts);
+		expect(cards).toEqual([{ question: "What is X?", answer: "Y", deck: "default", line: 1, endLine: 3 }]);
+	});
+
 	it("ignores a separator line inside a code block", () => {
 		expect(qa("Q\n```\n::\n```\nA")).toEqual([]);
 	});

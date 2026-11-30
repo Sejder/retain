@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import { Rating, State } from "ts-fsrs";
 import type { ParsedCard } from "../src/parser";
 import { Scheduler } from "../src/scheduler";
-import { DEFAULT_SETTINGS } from "../src/settings";
-import { CardStore, emptyData, hashId, LegacyFsrs, ORPHAN_DAYS, similarity } from "../src/store";
+import { DEFAULT_SETTINGS, sanitizeSettings } from "../src/settings";
+import { CardStore, emptyData, hashId, LegacyFsrs, mergeData, normalizeData, ORPHAN_DAYS, similarity } from "../src/store";
 
 const card = (question: string, line = 0, deck = "d"): ParsedCard => ({ question, answer: "a", deck, line, endLine: line });
 const sched = await Scheduler.create({ ...DEFAULT_SETTINGS, fuzz: false });
 const NOW = new Date("2026-10-12T10:00:00Z");
 
-function review(store: CardStore, id: string, rating: typeof Rating.Good | typeof Rating.Again = Rating.Good) {
-	const { card: next, revlog } = sched.grade(store.getFsrs(id, NOW), NOW, rating);
-	store.applyReview(id, next, revlog);
+function review(store: CardStore, id: string, rating: typeof Rating.Good | typeof Rating.Again = Rating.Good, when = NOW) {
+	const { card: next, revlog } = sched.grade(store.getFsrs(id, when), when, rating);
+	return store.applyReview(id, next, revlog);
 }
 
 describe("ids", () => {
@@ -107,12 +107,66 @@ describe("CardStore", () => {
 		s.reconcileFile("a.md", [card("Q")]);
 		const id = hashId("Q");
 		const snap = s.snapshot(id);
-		review(s, id);
+		snap.logEntry = review(s, id);
 		s.bumpNew("d", "2026-10-12");
+		// A synced-in review lands in the log after ours; undo must remove ours, not the last entry.
+		s.data.log.push({ id: "other", rating: Rating.Good, state: State.New, review: NOW.toISOString(), due: NOW.toISOString(), scheduledDays: 0 });
 		s.restore(snap);
 		expect(s.isNew(id)).toBe(true);
-		expect(s.data.log).toHaveLength(0);
+		expect(s.data.log.map((e) => e.id)).toEqual(["other"]);
 		expect(s.newCountToday("d", "2026-10-12")).toBe(0);
+	});
+
+	it("keeps each note's history for the same question, whatever the scan order", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		s.reconcileFile("b.md", [card("Q")]);
+		const [a, b] = [...s.live.values()].map((c) => c.id);
+		review(s, a);
+		review(s, a);
+		review(s, b);
+		const reps = () => Object.fromEntries([...s.live.values()].map((c) => [c.path, s.getFsrs(c.id).reps]));
+		expect(reps()).toEqual({ "a.md": 2, "b.md": 1 });
+
+		// Restart, scanning b first.
+		const again = new CardStore(s.data);
+		again.reconcileFile("b.md", [card("Q")]);
+		again.reconcileFile("a.md", [card("Q")]);
+		expect(Object.fromEntries([...again.live.values()].map((c) => [c.path, again.getFsrs(c.id).reps]))).toEqual({ "a.md": 2, "b.md": 1 });
+
+		// Deleting a's copy doesn't hand its history to b.
+		again.reconcileFile("a.md", []);
+		again.reconcileFile("b.md", [card("Q")]);
+		expect(again.getFsrs([...again.live.values()][0].id).reps).toBe(1);
+	});
+
+	it("keeps an edited card's history even if the new text matches a deleted card", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Old card"), card("Edited", 1)]);
+		review(s, hashId("Old card"));
+		review(s, hashId("Edited"));
+		review(s, hashId("Edited"));
+		s.reconcileFile("a.md", [card("Edited", 1)]); // "Old card" deleted: orphaned
+		s.reconcileFile("a.md", [card("Old card", 1)], NOW, { from: hashId("Edited"), question: "Old card" });
+		expect(s.getFsrs(hashId("Old card")).reps).toBe(2);
+		expect(s.data.cards[hashId("Edited")]).toBeUndefined();
+	});
+
+	it("orphans cards no note has anymore after a full scan", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		review(s, hashId("Q"));
+		const restarted = new CardStore(s.data); // a.md lost its tag while Obsidian was closed
+		restarted.pruneOrphans(NOW);
+		expect(s.data.cards[hashId("Q")].orphanedAt).toBe(NOW.toISOString());
+	});
+
+	it("keeps a deleted card marked for pruning when it's graded afterwards", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		s.reconcileFile("a.md", []);
+		review(s, hashId("Q"));
+		expect(s.data.cards[hashId("Q")].orphanedAt).toBeDefined();
 	});
 
 	it("round-trips FSRS cards through JSON", () => {
@@ -125,6 +179,39 @@ describe("CardStore", () => {
 		expect(c.state).not.toBe(State.New);
 		expect(c).toEqual(s.getFsrs(hashId("Q")));
 		expect(copy.getFsrs("unknown").state).toBe(State.New);
+	});
+});
+
+describe("sync merge", () => {
+	it("keeps the newer review per card and both logs", () => {
+		const local = new CardStore(emptyData());
+		local.reconcileFile("a.md", [card("A"), card("B", 1)]);
+		review(local, hashId("A"));
+		const remote = new CardStore(structuredClone(local.data));
+		// Each device reviews a different card after syncing.
+		const later = new Date(NOW.getTime() + 86_400_000 * 10);
+		review(local, hashId("A"), Rating.Good, later);
+		review(remote, hashId("B"), Rating.Good, later);
+		remote.data.settings.newPerDay = 5;
+		remote.data.newToday = { date: "2026-10-22", count: { d: 1 } };
+
+		mergeData(local.data, normalizeData(JSON.parse(JSON.stringify(remote.data))));
+		expect(local.getFsrs(hashId("A")).reps).toBe(2);
+		expect(local.getFsrs(hashId("B")).reps).toBe(1);
+		expect(local.data.log).toHaveLength(3);
+		expect(local.data.settings.newPerDay).toBe(5);
+		expect(local.data.newToday.count.d).toBe(1);
+		mergeData(local.data, normalizeData(JSON.parse(JSON.stringify(local.data))));
+		expect(local.data.log).toHaveLength(3);
+	});
+});
+
+describe("settings", () => {
+	it("clamps values ts-fsrs would reject and fills in defaults", () => {
+		const s = sanitizeSettings({ maxInterval: 0, retention: 2, newPerDay: -3.4, tag: " cards ", separator: " :: ", fuzz: "yes" });
+		expect(s).toMatchObject({ maxInterval: 1, retention: 0.99, newPerDay: 0, tag: "#cards", separator: "::", fuzz: true });
+		expect(sanitizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+		expect(sanitizeSettings({ maxInterval: 365.5 }).maxInterval).toBe(366);
 	});
 });
 

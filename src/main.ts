@@ -2,7 +2,9 @@ import { debounce, getAllTags, MarkdownView, Notice, parseFrontMatterTags, Plugi
 import { deckFromTag, listPrefix, parseNote, tagBase } from "./parser";
 import { Scheduler } from "./scheduler";
 import { RetainSettingTab } from "./ui/SettingTab";
-import { CardStore, LiveCard, normalizeData, RetainData } from "./store";
+import { CardStore, LiveCard, mergeData, normalizeData, RetainData } from "./store";
+import { DEFAULT_SETTINGS } from "./settings";
+import type { ParseOptions } from "./parser";
 import type { CardFilter } from "./queue";
 import { RetainModal } from "./ui/RetainModal";
 import { StatsModal } from "./ui/StatsModal";
@@ -24,7 +26,7 @@ export default class RetainPlugin extends Plugin {
 		const raw: unknown = await this.loadData();
 		this.db = normalizeData(raw);
 		this.store = new CardStore(this.db);
-		this.scheduler = await Scheduler.create(this.db.settings);
+		this.scheduler = await this.createScheduler();
 		await this.migrateToFsrs7(raw);
 
 		this.addSettingTab(new RetainSettingTab(this.app, this));
@@ -49,7 +51,7 @@ export default class RetainPlugin extends Plugin {
 		this.statusEl.addEventListener("click", () => this.openDecks());
 
 		this.app.workspace.onLayoutReady(async () => {
-			await this.scanVault();
+			// Listen before the first scan, so edits made while a large vault is being scanned aren't missed.
 			this.registerEvent(
 				this.app.metadataCache.on("changed", (file, data) => {
 					void this.scanFile(file, data).then((touched) => touched && this.changed());
@@ -69,6 +71,7 @@ export default class RetainPlugin extends Plugin {
 					this.changed();
 				}),
 			);
+			await this.scanVault(this.store);
 		});
 		this.registerInterval(window.setInterval(() => this.updateStatus(), 60_000));
 	}
@@ -102,15 +105,48 @@ export default class RetainPlugin extends Plugin {
 		);
 	}
 
+	get parseOptions(): ParseOptions {
+		return { tag: this.db.settings.tag, separator: this.db.settings.separator };
+	}
+
+	/** Settings are sanitized on load and on edit, so this only falls back if ts-fsrs still refuses them. */
+	private async createScheduler(): Promise<Scheduler> {
+		try {
+			return await Scheduler.create(this.db.settings);
+		} catch (e) {
+			console.error("Retain: invalid scheduling settings, using defaults", e);
+			new Notice("Retain: invalid scheduling settings, using the defaults.");
+			return Scheduler.create(DEFAULT_SETTINGS);
+		}
+	}
+
+	/**
+	 * data.json changed on disk, e.g. synced from another device. Merge instead of letting the next save
+	 * overwrite it: per card the more recent review wins, and both review logs are kept.
+	 */
+	async onExternalSettingsChange(): Promise<void> {
+		const raw: unknown = await this.loadData();
+		if (!raw) return;
+		const { tag, separator } = this.db.settings;
+		mergeData(this.db, normalizeData(raw));
+		this.scheduler = await this.createScheduler();
+		await this.migrateToFsrs7(raw);
+		if (this.db.settings.tag !== tag || this.db.settings.separator !== separator) this.requestRescan();
+		this.changed();
+	}
+
 	async saveSettings(rescan = false): Promise<void> {
-		this.scheduler = await Scheduler.create(this.db.settings);
+		this.scheduler = await this.createScheduler();
 		await this.saveData(this.db);
 		if (rescan) this.requestRescan();
 	}
 
+	/** Rebuilds the card index. The current one stays in use until the new one is complete. */
 	async rescan(notify: boolean): Promise<void> {
-		this.store = new CardStore(this.db);
-		await this.scanVault();
+		const store = new CardStore(this.db);
+		await this.scanVault(store);
+		this.store = store;
+		this.changed();
 		if (notify) new Notice(`Retain: ${this.store.live.size} cards`);
 	}
 
@@ -122,27 +158,34 @@ export default class RetainPlugin extends Plugin {
 		new RetainModal(this.app, this, { filter, label }).open();
 	}
 
-	private async scanVault(): Promise<void> {
-		for (const file of this.app.vault.getMarkdownFiles()) await this.scanFile(file);
-		this.store.pruneOrphans();
+	private async scanVault(store: CardStore): Promise<void> {
+		for (const file of this.app.vault.getMarkdownFiles()) await this.scanFile(file, undefined, undefined, store);
+		store.pruneOrphans();
 		this.changed();
 	}
 
-	/** Re-indexes one note. Returns whether it holds (or held) flashcards. */
-	private async scanFile(file: TFile, content?: string): Promise<boolean> {
+	/**
+	 * Re-indexes one note. Returns whether it holds (or held) flashcards.
+	 * `edited` tells the store which card was just rewritten in the editor.
+	 */
+	private async scanFile(
+		file: TFile,
+		content?: string,
+		edited?: { from: string; question: string },
+		store = this.store,
+	): Promise<boolean> {
 		if (file.extension !== "md") return false;
 		const cache = this.app.metadataCache.getFileCache(file);
 		const base = tagBase(this.db.settings.tag);
 		const tagged = !cache || (getAllTags(cache) ?? []).some((t) => deckFromTag(t, base) !== null);
 		if (!tagged) {
-			if (!this.store.hasFile(file.path)) return false;
-			this.store.reconcileFile(file.path, []);
+			if (!store.hasFile(file.path)) return false;
+			store.reconcileFile(file.path, []);
 			return true;
 		}
 		const text = content ?? (await this.app.vault.cachedRead(file));
 		const fmTags = parseFrontMatterTags(cache?.frontmatter) ?? [];
-		const opts = { tag: this.db.settings.tag, separator: this.db.settings.separator };
-		this.store.reconcileFile(file.path, parseNote(text, opts, fmTags));
+		store.reconcileFile(file.path, parseNote(text, this.parseOptions, fmTags), new Date(), edited);
 		return true;
 	}
 
@@ -176,7 +219,7 @@ export default class RetainPlugin extends Plugin {
 	async editCard(card: LiveCard, question: string, answer: string): Promise<LiveCard | null> {
 		const file = this.app.vault.getAbstractFileByPath(card.path);
 		if (!(file instanceof TFile)) return null;
-		const opts = { tag: this.db.settings.tag, separator: this.db.settings.separator };
+		const opts = this.parseOptions;
 		const sep = opts.separator;
 		question = question.trim();
 		answer = answer.trim();
@@ -222,16 +265,9 @@ export default class RetainPlugin extends Plugin {
 			return null;
 		}
 
-		await this.scanFile(file, text);
+		await this.scanFile(file, text, { from: card.id, question });
 		const updated = [...this.store.live.values()].find((c) => c.path === card.path && c.line === line) ?? null;
-		// Big rewrites can fall below the fuzzy-match threshold; we know which card it was, so move it directly.
-		if (updated && updated.id !== card.id && this.db.cards[card.id] && !this.db.cards[updated.id]) {
-			this.store.moveState(card.id, updated.id);
-			const s = this.db.cards[updated.id];
-			s.question = updated.question;
-			s.path = updated.path;
-			delete s.orphanedAt;
-		}
+		if (!updated) new Notice("Saved, but the note no longer reads this as a flashcard.");
 		this.changed();
 		return updated;
 	}

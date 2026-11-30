@@ -3,7 +3,7 @@
 //   npm run build && npm run demo:seed && npm run demo:deploy
 //   Xvfb :97 -screen 0 1600x1000x24 &  DISPLAY=:97 node demo/screenshots.mjs [outDir]
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -274,6 +274,24 @@ try {
 	await settingsWin.shot("settings-dark");
 	settingsWin.close();
 	await js("app.setting.close()");
+
+	console.log("sync");
+	// Change data.json on disk from outside Obsidian, as a sync client would, and expect a merge, not an overwrite.
+	await js("app.plugins.plugins.retain.saveData(app.plugins.plugins.retain.db)");
+	await sleep(500);
+	const dataPath = join(VAULT, ".obsidian", "plugins", "retain", "data.json");
+	const disk = JSON.parse(readFileSync(dataPath, "utf8"));
+	const stamp = new Date().toISOString();
+	disk.log.push({ id: "sync-check", rating: 3, state: 2, review: stamp, due: stamp, scheduledDays: 1 });
+	writeFileSync(dataPath, JSON.stringify(disk, null, "\t"));
+	let synced = false;
+	for (let i = 0; i < 20 && !synced; i++) {
+		await sleep(500);
+		synced = await js("app.plugins.plugins.retain.db.log.some((e) => e.id === 'sync-check')");
+	}
+	console.log(`  merges data.json changed on disk: ${synced ? "ok" : "FAIL"}`);
+	ok = ok && synced;
+	await js("(() => { const p = app.plugins.plugins.retain; p.db.log = p.db.log.filter((e) => e.id !== 'sync-check'); p.changed(); })()");
 
 	console.log("interactions (dark)");
 	await theme("obsidian");

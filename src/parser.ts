@@ -17,6 +17,7 @@ export interface ParsedCard {
 
 const TAG_RE = /(?:^|\s)#([\p{L}\p{N}_\-/]+)/gu;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const TAG_ONLY_RE = /^\s*(?:#[\p{L}\p{N}_\-/]+\s*)+$/u;
 const LIST_PREFIX_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
 const FENCE_RE = /^\s*(```|~~~)/;
 const SR_COMMENT_RE = /\s*<!--SR:.*?-->\s*$/;
@@ -147,6 +148,8 @@ export function parseNote(text: string, opts: ParseOptions, frontmatterTags: str
 			flush();
 			continue;
 		}
+		// A line of only tags opening a paragraph (e.g. the note's tag right above a card) isn't card text.
+		if (!skip[j] && !para.length && TAG_ONLY_RE.test(line)) continue;
 		const h = skip[j] ? null : HEADING_RE.exec(line);
 		if (h) {
 			flush();

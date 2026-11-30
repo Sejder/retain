@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, SettingDefinitionItem } from "obsidian";
 import type RetainPlugin from "../main";
-import type { RetainSettings } from "../settings";
+import { RetainSettings, sanitizeSettings } from "../settings";
 
 type Key = keyof RetainSettings;
 
@@ -97,15 +97,12 @@ export class RetainSettingTab extends PluginSettingTab {
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
-		const settings = this.plugin.db.settings as unknown as Record<string, unknown>;
-		if (key === "tag") {
-			const tag = String(value).trim();
-			if (!tag.replace(/^#/, "")) return;
-			value = tag.startsWith("#") ? tag : `#${tag}`;
-		}
-		if (key === "separator" && !String(value)) return;
+		// Half-typed values (an empty field, a lone "#") keep the previous setting.
+		if (typeof value === "string" && !value.trim().replace(/^#/, "")) return;
 		if (typeof value === "number" && Number.isNaN(value)) return;
-		settings[key] = value;
-		await this.plugin.saveSettings(key === "tag" || key === "separator");
+		const { db } = this.plugin;
+		const before = db.settings;
+		db.settings = sanitizeSettings({ ...before, [key]: value });
+		await this.plugin.saveSettings(db.settings.tag !== before.tag || db.settings.separator !== before.separator);
 	}
 }

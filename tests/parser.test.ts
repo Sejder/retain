@@ -49,13 +49,26 @@ describe("splitCard", () => {
 	it("strips list markers and old SR comments", () => {
 		expect(splitCard("- Q::A <!--SR:!2026-01-01,1,230-->", "::")).toEqual({ question: "Q", answer: "A" });
 	});
+	it("treats an unmatched backtick as literal and matches code spans by length", () => {
+		expect(splitCard("What does ` do in bash?::command substitution", "::")).toEqual({ question: "What does ` do in bash?", answer: "command substitution" });
+		expect(splitCard("``a`b``::answer", "::")).toEqual({ question: "``a`b``", answer: "answer" });
+		expect(splitCard("``a::b``", "::")).toBeNull();
+	});
+	it("strips quote, callout and task markers", () => {
+		expect(splitCard("> Q::A", "::")).toEqual({ question: "Q", answer: "A" });
+		expect(splitCard("- [ ] Q::A", "::")).toEqual({ question: "Q", answer: "A" });
+		expect(splitCard("> - [x] Q::A", "::")).toEqual({ question: "Q", answer: "A" });
+	});
+	it("ignores separators inside HTML comments", () => {
+		expect(splitCard("<!-- a::b -->", "::")).toBeNull();
+	});
 });
 
 describe("deckFromTag", () => {
 	it("maps tags to decks", () => {
 		expect(deckFromTag("#flashcards", "flashcards")).toBe("default");
 		expect(deckFromTag("#flashcards/ml/w01", "flashcards")).toBe("ml/w01");
-		expect(deckFromTag("#Flashcards/ML", "flashcards")).toBe("ML");
+		expect(deckFromTag("#Flashcards/ML", "flashcards")).toBe("ml");
 		expect(deckFromTag("#flashcardsx", "flashcards")).toBeNull();
 	});
 });
@@ -91,6 +104,11 @@ describe("parseNote", () => {
 
 	it("uses frontmatter tags", () => {
 		expect(parseNote("Q::A", opts, ["#flashcards/fm"])).toEqual([{ question: "Q", answer: "A", deck: "fm", line: 0, endLine: 0 }]);
+	});
+
+	it("doesn't take the note's tag from inline code or a card's answer", () => {
+		expect(parseNote("See `#flashcards`\n\nkey:: value", opts)).toEqual([]);
+		expect(parseNote("Q\n::\nsee #flashcards/y\n\nkey:: value", opts)).toEqual([]);
 	});
 
 	it("ignores untagged notes", () => {
@@ -138,6 +156,19 @@ describe("block cards", () => {
 		expect(qa("Q\n::\nA\n::\nB")).toEqual([]);
 		expect(qa("Q\n::")).toEqual([]);
 		expect(qa("::\nA")).toEqual([]);
+	});
+
+	it("closes a code fence only with a matching fence", () => {
+		expect(qa("````\n```\nfake::card\n```\nstill::code\n````\nreal::card")).toEqual([["real", "card"]]);
+		expect(qa("```\nfake::card\n```js\nalso::code\n```\nreal::card")).toEqual([["real", "card"]]);
+	});
+
+	it("keeps $$ blocks whose delimiters share a line with content", () => {
+		expect(qa("Q\n::\n$$\\begin{aligned}\na\n\nb\n\\end{aligned}$$")).toEqual([["Q", "$$\\begin{aligned}\na\n\nb\n\\end{aligned}$$"]]);
+	});
+
+	it("skips tables and multi-line HTML comments", () => {
+		expect(qa("| a::b | c |\n|---|---|\n\n<!--\nhidden::card\n-->\nreal::card")).toEqual([["real", "card"]]);
 	});
 
 	it("leaves a tag line right above the card out of the question", () => {

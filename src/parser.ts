@@ -18,11 +18,14 @@ export interface ParsedCard {
 const TAG_RE = /(?:^|\s)#([\p{L}\p{N}_\-/]+)/gu;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const TAG_ONLY_RE = /^\s*(?:#[\p{L}\p{N}_\-/]+\s*)+$/u;
-const LIST_PREFIX_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
-const FENCE_RE = /^\s*(```|~~~)/;
+/** Indentation, quote/callout markers (">"), a list marker and a task checkbox ("[ ]"), in that order. */
+const LIST_PREFIX_RE = /^\s*(?:>\s?)*(?:(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?)?/;
+const FENCE_OPEN_RE = /^\s*(?:>\s?)*(`{3,}|~{3,})/;
+const FENCE_CLOSE_RE = /^\s*(?:>\s?)*(`{3,}|~{3,})\s*$/;
+const TABLE_ROW_RE = /^\s*\|/;
 const SR_COMMENT_RE = /\s*<!--SR:.*?-->\s*$/;
 
-/** Leading list marker ("- ", "1. ") of a line, kept when a card is edited. */
+/** Leading list, quote or task marker ("- ", "> ", "- [ ] ") of a line, kept when a card is edited. */
 export function listPrefix(line: string): string {
 	return LIST_PREFIX_RE.exec(line)?.[0] ?? "";
 }
@@ -36,27 +39,75 @@ export function deckFromTag(tag: string, base: string): string | null {
 	const t = tag.replace(/^#/, "");
 	const lower = t.toLowerCase();
 	if (lower === base) return "default";
-	if (lower.startsWith(base + "/")) return t.slice(base.length + 1);
+	// Obsidian treats tags case-insensitively, so #flashcards/ML and #flashcards/ml are one deck.
+	if (lower.startsWith(base + "/")) return lower.slice(base.length + 1);
 	return null;
 }
 
+/** Length of the run of `ch` starting at `i`. */
+function runLength(line: string, i: number, ch: string): number {
+	let n = 0;
+	while (line[i + n] === ch) n++;
+	return n;
+}
+
+/** End of the inline code span opening at `i` (a run of backticks), or -1 if it's never closed. */
+function codeSpanEnd(line: string, i: number): number {
+	const n = runLength(line, i, "`");
+	for (let k = i + n; k < line.length; ) {
+		const m = runLength(line, k, "`");
+		if (m === n) return k + n;
+		k += m || 1;
+	}
+	return -1;
+}
+
+/** End of the HTML comment opening at `i`; a comment left open runs to the end of the line. */
+function commentEnd(line: string, i: number): number {
+	const close = line.indexOf("-->", i + 4);
+	return close < 0 ? line.length : close + 3;
+}
+
+/** The line with inline code spans and HTML comments blanked out, so tags inside them don't count. */
+function withoutCode(line: string): string {
+	let out = "";
+	for (let i = 0; i < line.length; ) {
+		const end = line[i] === "`" ? codeSpanEnd(line, i) : line.startsWith("<!--", i) ? commentEnd(line, i) : -1;
+		if (end >= 0) {
+			out += " ";
+			i = end;
+		} else {
+			out += line[i++];
+		}
+	}
+	return out;
+}
+
 function findDeckTag(text: string, base: string): string | null {
-	for (const m of text.matchAll(TAG_RE)) {
+	for (const m of withoutCode(text).matchAll(TAG_RE)) {
 		const deck = deckFromTag(m[1], base);
 		if (deck !== null) return deck;
 	}
 	return null;
 }
 
-/** Index of the first separator outside inline code, or -1. */
+/**
+ * Index of the first separator outside inline code and HTML comments, or -1. Code spans follow
+ * CommonMark: a run of backticks closes only at a run of the same length; an unmatched run is literal.
+ */
 function findSeparator(line: string, sep: string): number {
-	let inCode = false;
-	for (let i = 0; i < line.length; i++) {
+	for (let i = 0; i < line.length; ) {
 		if (line[i] === "`") {
-			inCode = !inCode;
+			const end = codeSpanEnd(line, i);
+			i = end >= 0 ? end : i + runLength(line, i, "`");
 			continue;
 		}
-		if (!inCode && line.startsWith(sep, i)) return i;
+		if (line.startsWith("<!--", i)) {
+			i = commentEnd(line, i);
+			continue;
+		}
+		if (line.startsWith(sep, i)) return i;
+		i++;
 	}
 	return -1;
 }
@@ -83,7 +134,8 @@ export function parseNote(text: string, opts: ParseOptions, frontmatterTags: str
 	const base = tagBase(opts.tag);
 	const lines = text.split(/\r?\n/);
 
-	// Classify lines: frontmatter, fenced code and $$ math blocks are never cards or tags.
+	// Classify lines: frontmatter, fenced code, $$ math blocks, multi-line HTML comments and table rows
+	// are never cards or tags.
 	const skip = new Array<boolean>(lines.length).fill(false);
 	let i = 0;
 	if (lines[0]?.trim() === "---") {
@@ -97,27 +149,42 @@ export function parseNote(text: string, opts: ParseOptions, frontmatterTags: str
 		}
 	}
 	const bodyStart = i;
+	// A fence closes at a run of the same character at least as long as the one that opened it.
 	let fence: string | null = null;
 	let inMath = false;
+	let inComment = false;
 	for (; i < lines.length; i++) {
 		const line = lines[i];
-		const f = FENCE_RE.exec(line);
 		if (fence) {
 			skip[i] = true;
-			if (f && f[1] === fence) fence = null;
+			const close = FENCE_CLOSE_RE.exec(line)?.[1];
+			if (close && close[0] === fence[0] && close.length >= fence.length) fence = null;
 			continue;
 		}
-		if (f) {
-			fence = f[1];
+		if (inComment) {
 			skip[i] = true;
+			if (line.includes("-->")) inComment = false;
 			continue;
 		}
-		if (line.trim() === "$$") {
-			inMath = !inMath;
-			skip[i] = true;
-			continue;
+		if (!inMath) {
+			const open = FENCE_OPEN_RE.exec(line)?.[1];
+			if (open) {
+				fence = open;
+				skip[i] = true;
+				continue;
+			}
+			const comment = line.lastIndexOf("<!--");
+			if (comment >= 0 && line.indexOf("-->", comment) < 0) {
+				inComment = true;
+				skip[i] = true;
+				continue;
+			}
 		}
-		if (inMath) skip[i] = true;
+		// "$$" opens or closes display math wherever it sits on the line, e.g. "$$\begin{aligned}".
+		const toggles = line.split("$$").length - 1;
+		if (inMath || toggles % 2 === 1) skip[i] = true;
+		if (toggles % 2 === 1) inMath = !inMath;
+		if (!skip[i] && TABLE_ROW_RE.test(line)) skip[i] = true;
 	}
 
 	let noteDeck: string | null = null;
@@ -126,8 +193,10 @@ export function parseNote(text: string, opts: ParseOptions, frontmatterTags: str
 		if (noteDeck !== null) break;
 	}
 	if (noteDeck === null) {
-		for (let j = 0; j < lines.length && noteDeck === null; j++) {
-			if (skip[j] || HEADING_RE.test(lines[j])) continue;
+		// A tag inside a card (e.g. in a multiline answer) is card text, not the note's tag.
+		const inCard = blockCardLines(lines, skip, bodyStart, opts.separator);
+		for (let j = bodyStart; j < lines.length && noteDeck === null; j++) {
+			if (skip[j] || inCard[j] || HEADING_RE.test(lines[j])) continue;
 			if (findSeparator(lines[j], opts.separator) >= 0) continue;
 			noteDeck = findDeckTag(lines[j], base);
 		}
@@ -163,6 +232,22 @@ export function parseNote(text: string, opts: ParseOptions, frontmatterTags: str
 	}
 	flush();
 	return cards;
+}
+
+/** Lines belonging to paragraphs that contain a bare separator line, i.e. multiline cards. */
+function blockCardLines(lines: string[], skip: boolean[], start: number, sep: string): boolean[] {
+	const out = new Array<boolean>(lines.length).fill(false);
+	let para: number[] = [];
+	const flush = () => {
+		if (para.some((j) => !skip[j] && lines[j].trim() === sep)) for (const j of para) out[j] = true;
+		para = [];
+	};
+	for (let j = start; j < lines.length; j++) {
+		if (!skip[j] && (!lines[j].trim() || HEADING_RE.test(lines[j]))) flush();
+		else if (skip[j] || para.length || !TAG_ONLY_RE.test(lines[j])) para.push(j);
+	}
+	flush();
+	return out;
 }
 
 /**

@@ -56,11 +56,11 @@ Period of a simple pendulum?::$T = 2\pi\sqrt{L/g}$
 ```
 
 - The heading's tag applies until the next heading of the same or a higher level.
-- If the tag is in the frontmatter or a body line instead, it applies to the whole note.
-- `#flashcards` on its own puts cards in a deck called `default`.
-- Lines inside code blocks and `$$` math blocks are ignored, and so are `::` inside inline code.
+- If the tag is in the frontmatter or a body line instead, it applies to the whole note. A tag on a card's own line, inside a card or inside inline code doesn't count.
+- `#flashcards` on its own puts cards in a deck called `default`. Deck names are lowercase, since Obsidian treats `#flashcards/ML` and `#flashcards/ml` as the same tag.
+- Lines inside code blocks, `$$` math blocks, HTML comments and tables are ignored, and so are `::` inside inline code.
 - Lines outside a tagged scope are never treated as cards, so Dataview `key:: value` fields are safe.
-- List items work too, e.g. `- question::answer`.
+- List items, tasks and quotes work too, e.g. `- question::answer`, `- [ ] question::answer` or `> question::answer` in a callout.
 
 ### Multiline cards
 
@@ -84,6 +84,8 @@ print([x * 2 for x in range(3)])
 
 - A blank line or a heading ends the card, so leave blank lines out of the answer. Blank lines inside code blocks and `$$` math blocks are fine.
 - A paragraph that already has a `question::answer` line, or more than one `::` line, isn't a multiline card. Put a blank line between cards.
+- A line of only tags right above the card, like the note's `#flashcards`, isn't part of the question.
+- Multiline cards can't go inside quotes or callouts.
 - In the ✏️ editor, adding a line break turns a card into a multiline card.
 
 <p align="center"><img src="docs/multiline-answer-dark.png" alt="Reviewing a multiline card with a Python code block" width="720"></p>

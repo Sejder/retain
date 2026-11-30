@@ -231,19 +231,25 @@ export default class RetainPlugin extends Plugin {
 			new Notice(
 				block
 					? `Neither side can be empty, contain a blank line outside code blocks, or contain "${sep}".`
-					: `The question can't contain "${sep}", and neither side can be empty.`,
+					: `Neither side can be empty, the question can't contain "${sep}", and the answer can't start with "${sep.slice(-1)}".`,
 			);
 			return null;
 		}
 
 		const fmTags = parseFrontMatterTags(this.app.metadataCache.getFileCache(file)?.frontmatter) ?? [];
 		let line = -1;
+		let quoted = false;
 		const text = await this.app.vault.process(file, (data) => {
 			const same = (c: { question: string; answer: string }) => c.question === card.question && c.answer === card.answer;
 			const found = parseNote(data, opts, fmTags).filter(same);
 			const old = found.find((c) => c.line === card.line) ?? found[0];
 			if (!old) return data;
 			const lines = data.split("\n");
+			// Multiline cards are plain paragraphs; one can't sit inside a quote or callout.
+			if (block && old.endLine === old.line && listPrefix(lines[old.line]).includes(">")) {
+				quoted = true;
+				return data;
+			}
 			const cr = lines[old.line].endsWith("\r") ? "\r" : "";
 			let replacement: string[];
 			if (!block) {
@@ -260,6 +266,10 @@ export default class RetainPlugin extends Plugin {
 			lines.splice(old.line, old.endLine - old.line + 1, ...replacement.map((l) => l + cr));
 			return lines.join("\n");
 		});
+		if (quoted) {
+			new Notice("A card inside a quote or callout has to stay on one line.");
+			return null;
+		}
 		if (line < 0) {
 			new Notice("Couldn't find this card in its note anymore.");
 			return null;

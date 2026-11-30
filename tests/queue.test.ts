@@ -6,7 +6,7 @@ import { Scheduler } from "../src/scheduler";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { CardStore, emptyData, hashId } from "../src/store";
 
-const sched = await Scheduler.create({ ...DEFAULT_SETTINGS, fuzz: false });
+const sched = new Scheduler({ ...DEFAULT_SETTINGS, fuzz: false });
 
 const NOW = new Date("2026-10-12T10:00:00Z");
 const TODAY = "2026-10-12";
@@ -132,6 +132,15 @@ describe("Session", () => {
 		ses.retain((id) => id !== "a" && id !== "c");
 		expect(ses.remaining).toBe(1);
 		expect(ses.nextAvailable).toBeNull();
+	});
+
+	it("cram: missed cards go to the back, undo puts a card in front", () => {
+		const ses = new Session(["a", "b", "c"]);
+		expect(ses.next(NOW)).toBe("a");
+		ses.pushBack("a"); // Again
+		expect(ses.next(NOW)).toBe("b");
+		ses.putBack("b"); // undo
+		expect([ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW)]).toEqual(["b", "c", "a", null]);
 	});
 
 	it("studies ahead past the gap only when asked", () => {

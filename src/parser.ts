@@ -272,3 +272,59 @@ function paragraphCards(lines: string[], para: number[], skip: boolean[], sep: s
 	}
 	return cards;
 }
+
+export type RewriteResult = { text: string; line: number } | { error: string };
+
+/**
+ * Replaces one card in a note's text with a new question and answer. `card` is the card as last
+ * parsed; if the note changed since, the copy nearest its old line is used. Keeps list, quote and
+ * task markers and CRLF line endings. A line break in either side makes it a multiline card, with
+ * blank lines added around it when needed. Returns the new text and the card's first line.
+ */
+export function rewriteCard(
+	text: string,
+	card: Pick<ParsedCard, "question" | "answer" | "line" | "endLine">,
+	question: string,
+	answer: string,
+	opts: ParseOptions,
+	frontmatterTags: string[] = [],
+): RewriteResult {
+	const sep = opts.separator;
+	question = question.trim();
+	answer = answer.trim();
+	const block = card.endLine > card.line || question.includes("\n") || answer.includes("\n");
+	const body = block ? `${question}\n${sep}\n${answer}` : `${question}${sep}${answer}`;
+	// The new text must parse back to exactly this card.
+	const check = parseNote(`#${tagBase(opts.tag)}\n\n${body}`, opts);
+	if (check.length !== 1 || check[0].question !== question || check[0].answer !== answer) {
+		return {
+			error: block
+				? `Neither side can be empty, contain a blank line outside code blocks, or contain "${sep}".`
+				: `Neither side can be empty, the question can't contain "${sep}", and the answer can't start with "${sep.slice(-1)}".`,
+		};
+	}
+
+	const found = parseNote(text, opts, frontmatterTags).filter((c) => c.question === card.question && c.answer === card.answer);
+	const old = found.sort((a, b) => Math.abs(a.line - card.line) - Math.abs(b.line - card.line))[0];
+	if (!old) return { error: "Couldn't find this card in its note anymore." };
+	const lines = text.split("\n");
+	const prefix = listPrefix(lines[old.line]);
+	// Multiline cards are plain paragraphs; one can't sit inside a quote or callout.
+	if (block && old.endLine === old.line && prefix.includes(">")) {
+		return { error: "A card inside a quote or callout has to stay on one line." };
+	}
+	const cr = lines[old.line].endsWith("\r") ? "\r" : "";
+	let replacement: string[];
+	if (!block) {
+		replacement = [`${prefix}${question}${sep}${answer}`];
+	} else {
+		replacement = body.split("\n");
+		// A single-line card turning into a block needs blank lines around it to be its own paragraph.
+		if (old.endLine === old.line) {
+			if (old.line > 0 && lines[old.line - 1].trim()) replacement.unshift("");
+			if (old.line + 1 < lines.length && lines[old.line + 1].trim()) replacement.push("");
+		}
+	}
+	lines.splice(old.line, old.endLine - old.line + 1, ...replacement.map((l) => l + cr));
+	return { text: lines.join("\n"), line: replacement[0] === "" ? old.line + 1 : old.line };
+}

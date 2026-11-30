@@ -28,7 +28,7 @@ for (const file of walk(VAULT)) {
 	store.reconcileFile(relative(VAULT, file), parseNote(readFileSync(file, "utf8"), data.settings));
 }
 
-const f = await Scheduler.create(data.settings);
+const f = new Scheduler(data.settings);
 const now = new Date();
 const ids = [...store.live.keys()];
 // Leave a few cards untouched so the deck list shows new cards.

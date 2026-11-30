@@ -22,7 +22,7 @@ export class RetainSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Flashcard tag",
-						desc: "Put this tag on a heading (or anywhere in a note) to mark flashcards. Subtags like #flashcards/spanish become nested decks.",
+						desc: "Put this tag on a heading (or anywhere in a note) to mark flashcards. Subtags like #flashcards/spanish become nested decks. Changing it unlinks existing cards from their history, which is kept for 30 days in case you change it back.",
 						aliases: ["deck", "tag"],
 						control: {
 							type: "text",
@@ -33,7 +33,7 @@ export class RetainSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Separator",
-						desc: "Separates question and answer on one line.",
+						desc: "Separates question and answer. Changing it unlinks existing cards from their history, which is kept for 30 days in case you change it back.",
 						control: {
 							type: "text",
 							key: "separator",

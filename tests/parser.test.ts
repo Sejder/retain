@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { deckFromTag, parseNote, splitCard } from "../src/parser";
+import { deckFromTag, parseNote, rewriteCard, splitCard } from "../src/parser";
 
 const opts = { tag: "#flashcards", separator: "::" };
 
@@ -201,5 +201,54 @@ describe.skipIf(!VAULT || !existsSync(VAULT))("real vault", () => {
 		}
 		console.log(Object.fromEntries([...decks].sort()));
 		expect(decks.size).toBeGreaterThan(0);
+	});
+});
+
+describe("rewriteCard", () => {
+	const at = (text: string, question: string) => {
+		const c = parseNote(text, opts).find((c) => c.question === question);
+		if (!c) throw new Error(`no card ${question}`);
+		return c;
+	};
+	const rewrite = (text: string, from: string, q: string, a: string) => rewriteCard(text, at(text, from), q, a, opts);
+
+	it("edits a single-line card and keeps its list, task and quote markers", () => {
+		const note = "#flashcards\n\n- Q::A\n- [ ] T::U\n> C::D";
+		expect(rewrite(note, "Q", "Q2", "A2")).toEqual({ text: "#flashcards\n\n- Q2::A2\n- [ ] T::U\n> C::D", line: 2 });
+		expect(rewrite(note, "T", "T2", "U")).toMatchObject({ text: "#flashcards\n\n- Q::A\n- [ ] T2::U\n> C::D" });
+		expect(rewrite(note, "C", "C2", "D")).toMatchObject({ text: "#flashcards\n\n- Q::A\n- [ ] T::U\n> C2::D" });
+	});
+
+	it("keeps CRLF line endings", () => {
+		expect(rewrite("#flashcards\r\n\r\nQ::A\r\nR::B\r\n", "Q", "Q2", "A")).toMatchObject({ text: "#flashcards\r\n\r\nQ2::A\r\nR::B\r\n" });
+	});
+
+	it("turns a single-line card into a multiline card with blank lines around it", () => {
+		expect(rewrite("#flashcards\nQ::A\nR::B", "Q", "Q", "line 1\nline 2")).toEqual({
+			text: "#flashcards\n\nQ\n::\nline 1\nline 2\n\nR::B",
+			line: 2,
+		});
+	});
+
+	it("edits a multiline card in place", () => {
+		const note = "#flashcards\n\nQ\n::\nA\n\nR::B";
+		expect(rewrite(note, "Q", "Q2", "A1\nA2")).toEqual({ text: "#flashcards\n\nQ2\n::\nA1\nA2\n\nR::B", line: 2 });
+	});
+
+	it("picks the copy at the card's line when the question appears twice", () => {
+		const note = "#flashcards\n\nQ::A\n\nQ::A";
+		expect(rewriteCard(note, { question: "Q", answer: "A", line: 4, endLine: 4 }, "Q", "B", opts)).toEqual({
+			text: "#flashcards\n\nQ::A\n\nQ::B",
+			line: 4,
+		});
+	});
+
+	it("refuses invalid edits", () => {
+		expect(rewrite("#flashcards\n\nQ::A", "Q", "has :: inside", "A")).toHaveProperty("error");
+		expect(rewrite("#flashcards\n\nQ::A", "Q", "Q", "")).toHaveProperty("error");
+		expect(rewrite("#flashcards\n\n> Q::A", "Q", "Q", "two\nlines")).toEqual({ error: "A card inside a quote or callout has to stay on one line." });
+		expect(rewriteCard("#flashcards\n\nOther::card", { question: "Q", answer: "A", line: 2, endLine: 2 }, "Q", "B", opts)).toEqual({
+			error: "Couldn't find this card in its note anymore.",
+		});
 	});
 });

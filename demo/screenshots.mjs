@@ -185,7 +185,9 @@ const click = (selector, text) =>
 
 const key = async (k) => {
 	const code = k === " " ? "Space" : k.length === 1 ? `Key${k.toUpperCase()}` : k;
-	await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, text: k.length === 1 ? k : undefined });
+	// Enter carries "\r" like a real keyboard, so a focused button activates.
+	const text = k === "Enter" ? "\r" : k.length === 1 ? k : undefined;
+	await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, text });
 	await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code });
 	await sleep(250);
 };
@@ -309,6 +311,17 @@ try {
 	const undoOk = graded.log === before.log + 1 && undone.log === before.log && undone.q === before.q && !undone.revealed;
 	console.log(`  undo reverts the grade: ${undoOk ? "ok" : "FAIL " + JSON.stringify({ before, graded, undone })}`);
 	ok = ok && undoOk;
+
+	// Enter on a focused button presses that button instead of grading Good.
+	await key(" ");
+	await js("document.querySelector('.retain-grade-1').focus()");
+	const focused = await js("document.activeElement?.className");
+	await key("Enter");
+	const pressed = await js("app.plugins.plugins.retain.db.log.at(-1)?.rating");
+	await key("u");
+	const buttonOk = pressed === 1 && (await reviewState()).log === before.log;
+	console.log(`  Enter on a focused button presses it: ${buttonOk ? "ok" : "FAIL " + JSON.stringify({ pressed, focused })}`);
+	ok = ok && buttonOk;
 
 	await key("e");
 	await waitFor("document.querySelector('.retain-editor textarea')");

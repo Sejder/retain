@@ -7,17 +7,28 @@ import { StatsModal } from "./StatsModal";
 
 export type Mode = "review" | "cram";
 
-/** Adds the shared modal chrome: our own header and a single close button. */
+/** Shared modal classes: styling, plus a full-screen layout on mobile. */
 export function setupModal(modal: Modal, extraClass: string): void {
 	modal.modalEl.addClass("retain-modal", extraClass);
 	if (Platform.isMobile) modal.modalEl.addClass("retain-mobile");
 }
 
-export function iconButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLElement {
-	const el = parent.createDiv({ cls: "clickable-icon retain-icon-button", attr: { "aria-label": label, role: "button" } });
-	setIcon(el, icon);
+/** Makes a div behave like a button: focusable with Tab and pressed with Enter or Space. */
+export function asButton(el: HTMLElement, onClick: () => void): HTMLElement {
+	el.setAttrs({ role: "button", tabindex: "0" });
 	el.addEventListener("click", onClick);
+	el.addEventListener("keydown", (e) => {
+		if (e.key !== "Enter" && e.key !== " ") return;
+		e.preventDefault();
+		onClick();
+	});
 	return el;
+}
+
+export function iconButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLElement {
+	const el = parent.createDiv({ cls: "clickable-icon retain-icon-button", attr: { "aria-label": label } });
+	setIcon(el, icon);
+	return asButton(el, onClick);
 }
 
 export function header(parent: HTMLElement, icon: string, title: string): { el: HTMLElement; right: HTMLElement } {
@@ -30,7 +41,6 @@ export function header(parent: HTMLElement, icon: string, title: string): { el: 
 }
 
 export class RetainModal extends Modal {
-	mode: Mode = "review";
 	private review: ReviewView | null = null;
 	private onIndexChange = () => {
 		if (!this.review) this.showDecks();
@@ -76,9 +86,9 @@ export class RetainModal extends Modal {
 		const h = header(contentEl, "layers", "Decks");
 		new DropdownComponent(h.right)
 			.addOptions({ review: "Review", cram: "Cram" })
-			.setValue(this.mode)
+			.setValue(this.plugin.mode)
 			.onChange((v) => {
-				this.mode = v as Mode;
+				this.plugin.mode = v === "cram" ? "cram" : "review";
 			});
 		iconButton(h.right, "bar-chart-2", "Stats", () => new StatsModal(this.app, this.plugin).open());
 		iconButton(h.right, "x", "Close", () => this.close());
@@ -88,18 +98,17 @@ export class RetainModal extends Modal {
 		const tree = deckTree(this.plugin.store, now, s.newPerDay, localDate(now));
 
 		const list = contentEl.createDiv("retain-deck-list");
-		const head = list.createDiv("retain-deck-row retain-deck-head");
-		head.createDiv({ cls: "retain-deck-name", text: "Deck" });
-		for (const [cls, text] of [["due", "Due"], ["new", "New"], ["total", "Total"]]) {
-			head.createDiv({ cls: `retain-count retain-${cls}-label`, text });
-		}
-
 		if (tree.total === 0) {
 			list.createDiv({
 				cls: "retain-empty",
 				text: `No cards found. Add ${s.tag} to a heading and write cards as "Question${s.separator}Answer".`,
 			});
 			return;
+		}
+		const head = list.createDiv("retain-deck-row retain-deck-head");
+		head.createDiv({ cls: "retain-deck-name", text: "Deck" });
+		for (const [cls, text] of [["due", "Due"], ["new", "New"], ["total", "Total"]]) {
+			head.createDiv({ cls: `retain-count retain-${cls}-label`, text });
 		}
 
 		this.renderNode(list, tree, 0);
@@ -113,20 +122,23 @@ export class RetainModal extends Modal {
 		const toggle = name.createDiv("retain-deck-toggle");
 		if (node.children.length && node.path !== "") {
 			setIcon(toggle, collapsed ? "chevron-right" : "chevron-down");
-			toggle.addEventListener("click", (e) => {
-				e.stopPropagation();
+			toggle.setAttr("aria-label", collapsed ? "Expand" : "Collapse");
+			asButton(toggle, () => {
 				if (collapsed) this.plugin.collapsed.delete(node.path);
 				else this.plugin.collapsed.add(node.path);
 				this.showDecks();
 			});
+			// Don't also open the deck.
+			toggle.addEventListener("click", (e) => e.stopPropagation());
+			toggle.addEventListener("keydown", (e) => e.stopPropagation());
 		}
 		name.createSpan({ text: node.name });
 		for (const [cls, n] of [["due", node.due], ["new", node.new], ["total", node.total]] as const) {
 			row.createDiv({ cls: `retain-count retain-${cls}${n === 0 ? " is-zero" : ""}`, text: String(n) });
 		}
 
-		row.addEventListener("click", () => {
-			if (this.mode === "review" && node.due + node.new === 0) {
+		asButton(row, () => {
+			if (this.plugin.mode === "review" && node.due + node.new === 0) {
 				new Notice("Nothing due here right now. Switch to Cram to go through it anyway.");
 				return;
 			}
@@ -142,7 +154,7 @@ export class RetainModal extends Modal {
 		this.review?.destroy();
 		this.contentEl.empty();
 		this.modalEl.removeClass("retain-fit");
-		this.review = new ReviewView(this.plugin, this, this.contentEl, filter, label, this.mode);
+		this.review = new ReviewView(this.plugin, this, this.contentEl, filter, label, this.plugin.mode);
 	}
 }
 

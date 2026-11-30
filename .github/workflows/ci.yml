@@ -16,14 +16,15 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - run: npm ci
       - run: npm test
       - run: npm run build
 
-  # Merge Dependabot's minor/patch PRs once tests and build pass. Majors are left for review.
+  # Merge Dependabot's minor/patch PRs once tests and build pass. Majors are left for review, and so is
+  # any ts-fsrs update: it's the scheduling algorithm itself.
   automerge:
     needs: test
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
@@ -35,7 +36,7 @@ jobs:
       - id: meta
         uses: dependabot/fetch-metadata@v3
 
-      - if: steps.meta.outputs.update-type != 'version-update:semver-major'
+      - if: steps.meta.outputs.update-type != 'version-update:semver-major' && !contains(steps.meta.outputs.dependency-names, 'ts-fsrs')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}

@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, sanitizeSettings } from "../src/settings";
 import { CardStore, emptyData, hashId, LegacyFsrs, mergeData, normalizeData, ORPHAN_DAYS, similarity } from "../src/store";
 
 const card = (question: string, line = 0, deck = "d"): ParsedCard => ({ question, answer: "a", deck, line, endLine: line });
-const sched = await Scheduler.create({ ...DEFAULT_SETTINGS, fuzz: false });
+const sched = new Scheduler({ ...DEFAULT_SETTINGS, fuzz: false });
 const NOW = new Date("2026-10-12T10:00:00Z");
 
 function review(store: CardStore, id: string, rating: typeof Rating.Good | typeof Rating.Again = Rating.Good, when = NOW) {
@@ -115,6 +115,17 @@ describe("CardStore", () => {
 		expect(s.isNew(id)).toBe(true);
 		expect(s.data.log.map((e) => e.id)).toEqual(["other"]);
 		expect(s.newCountToday("d", "2026-10-12")).toBe(0);
+	});
+
+	it("counts new cards per deck per day and resets the next day", () => {
+		const s = new CardStore(emptyData());
+		s.bumpNew("a", "2026-10-12");
+		s.bumpNew("a", "2026-10-12");
+		s.bumpNew("b", "2026-10-12");
+		expect([s.newCountToday("a", "2026-10-12"), s.newCountToday("b", "2026-10-12")]).toEqual([2, 1]);
+		expect(s.newCountToday("a", "2026-10-13")).toBe(0);
+		s.bumpNew("a", "2026-10-13");
+		expect(s.data.newToday).toEqual({ date: "2026-10-13", count: { a: 1 } });
 	});
 
 	it("keeps each note's history for the same question, whatever the scan order", () => {

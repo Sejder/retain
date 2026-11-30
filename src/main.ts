@@ -1,12 +1,12 @@
 import { debounce, getAllTags, MarkdownView, Notice, parseFrontMatterTags, Plugin, TAbstractFile, TFile } from "obsidian";
-import { deckFromTag, listPrefix, parseNote, tagBase } from "./parser";
+import { deckFromTag, parseNote, rewriteCard, RewriteResult, tagBase } from "./parser";
 import { Scheduler } from "./scheduler";
 import { RetainSettingTab } from "./ui/SettingTab";
 import { CardStore, LiveCard, mergeData, normalizeData, RetainData } from "./store";
 import { DEFAULT_SETTINGS } from "./settings";
 import type { ParseOptions } from "./parser";
 import type { CardFilter } from "./queue";
-import { RetainModal } from "./ui/RetainModal";
+import { Mode, RetainModal } from "./ui/RetainModal";
 import { StatsModal } from "./ui/StatsModal";
 
 export default class RetainPlugin extends Plugin {
@@ -15,6 +15,8 @@ export default class RetainPlugin extends Plugin {
 	scheduler!: Scheduler;
 	/** Deck paths collapsed in the deck list; kept for the session. */
 	readonly collapsed = new Set<string>();
+	/** Review or cram, as last picked in the deck list; kept for the session. */
+	mode: Mode = "review";
 	/** Called whenever the card index or review state changes. */
 	readonly listeners = new Set<() => void>();
 	private statusEl!: HTMLElement;
@@ -26,7 +28,7 @@ export default class RetainPlugin extends Plugin {
 		const raw: unknown = await this.loadData();
 		this.db = normalizeData(raw);
 		this.store = new CardStore(this.db);
-		this.scheduler = await this.createScheduler();
+		this.scheduler = this.createScheduler();
 		await this.migrateToFsrs7(raw);
 
 		this.addSettingTab(new RetainSettingTab(this.app, this));
@@ -110,13 +112,13 @@ export default class RetainPlugin extends Plugin {
 	}
 
 	/** Settings are sanitized on load and on edit, so this only falls back if ts-fsrs still refuses them. */
-	private async createScheduler(): Promise<Scheduler> {
+	private createScheduler(): Scheduler {
 		try {
-			return await Scheduler.create(this.db.settings);
+			return new Scheduler(this.db.settings);
 		} catch (e) {
 			console.error("Retain: invalid scheduling settings, using defaults", e);
 			new Notice("Retain: invalid scheduling settings, using the defaults.");
-			return Scheduler.create(DEFAULT_SETTINGS);
+			return new Scheduler(DEFAULT_SETTINGS);
 		}
 	}
 
@@ -129,14 +131,14 @@ export default class RetainPlugin extends Plugin {
 		if (!raw) return;
 		const { tag, separator } = this.db.settings;
 		mergeData(this.db, normalizeData(raw));
-		this.scheduler = await this.createScheduler();
+		this.scheduler = this.createScheduler();
 		await this.migrateToFsrs7(raw);
 		if (this.db.settings.tag !== tag || this.db.settings.separator !== separator) this.requestRescan();
 		this.changed();
 	}
 
 	async saveSettings(rescan = false): Promise<void> {
-		this.scheduler = await this.createScheduler();
+		this.scheduler = this.createScheduler();
 		await this.saveData(this.db);
 		if (rescan) this.requestRescan();
 	}
@@ -197,6 +199,7 @@ export default class RetainPlugin extends Plugin {
 			if (d !== null && d <= now) due++;
 		}
 		this.statusEl.setText(due > 0 ? `${due} due` : "");
+		this.statusEl.toggle(due > 0);
 		this.statusEl.setAttr("aria-label", "Review flashcards");
 	}
 
@@ -219,63 +222,19 @@ export default class RetainPlugin extends Plugin {
 	async editCard(card: LiveCard, question: string, answer: string): Promise<LiveCard | null> {
 		const file = this.app.vault.getAbstractFileByPath(card.path);
 		if (!(file instanceof TFile)) return null;
-		const opts = this.parseOptions;
-		const sep = opts.separator;
-		question = question.trim();
-		answer = answer.trim();
-		const block = card.endLine > card.line || question.includes("\n") || answer.includes("\n");
-		const body = block ? `${question}\n${sep}\n${answer}` : `${question}${sep}${answer}`;
-		// The new text must parse back to exactly this card.
-		const check = parseNote(`#${tagBase(opts.tag)}\n\n${body}`, opts);
-		if (check.length !== 1 || check[0].question !== question || check[0].answer !== answer) {
-			new Notice(
-				block
-					? `Neither side can be empty, contain a blank line outside code blocks, or contain "${sep}".`
-					: `Neither side can be empty, the question can't contain "${sep}", and the answer can't start with "${sep.slice(-1)}".`,
-			);
-			return null;
-		}
-
 		const fmTags = parseFrontMatterTags(this.app.metadataCache.getFileCache(file)?.frontmatter) ?? [];
-		let line = -1;
-		let quoted = false;
+		let result: RewriteResult = { error: "Couldn't find this card in its note anymore." };
 		const text = await this.app.vault.process(file, (data) => {
-			const same = (c: { question: string; answer: string }) => c.question === card.question && c.answer === card.answer;
-			const found = parseNote(data, opts, fmTags).filter(same);
-			const old = found.find((c) => c.line === card.line) ?? found[0];
-			if (!old) return data;
-			const lines = data.split("\n");
-			// Multiline cards are plain paragraphs; one can't sit inside a quote or callout.
-			if (block && old.endLine === old.line && listPrefix(lines[old.line]).includes(">")) {
-				quoted = true;
-				return data;
-			}
-			const cr = lines[old.line].endsWith("\r") ? "\r" : "";
-			let replacement: string[];
-			if (!block) {
-				replacement = [`${listPrefix(lines[old.line])}${question}${sep}${answer}`];
-			} else {
-				replacement = body.split("\n");
-				// A single-line card turning into a block needs blank lines around it to be its own paragraph.
-				if (old.endLine === old.line) {
-					if (old.line > 0 && lines[old.line - 1].trim()) replacement.unshift("");
-					if (old.line + 1 < lines.length && lines[old.line + 1].trim()) replacement.push("");
-				}
-			}
-			line = replacement[0] === "" ? old.line + 1 : old.line;
-			lines.splice(old.line, old.endLine - old.line + 1, ...replacement.map((l) => l + cr));
-			return lines.join("\n");
+			result = rewriteCard(data, card, question, answer, this.parseOptions, fmTags);
+			return "text" in result ? result.text : data;
 		});
-		if (quoted) {
-			new Notice("A card inside a quote or callout has to stay on one line.");
-			return null;
-		}
-		if (line < 0) {
-			new Notice("Couldn't find this card in its note anymore.");
+		if ("error" in result) {
+			new Notice(result.error);
 			return null;
 		}
 
-		await this.scanFile(file, text, { from: card.id, question });
+		const { line } = result;
+		await this.scanFile(file, text, { from: card.id, question: question.trim() });
 		const updated = [...this.store.live.values()].find((c) => c.path === card.path && c.line === line) ?? null;
 		if (!updated) new Notice("Saved, but the note no longer reads this as a flashcard.");
 		this.changed();

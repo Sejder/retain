@@ -1,11 +1,10 @@
 import { App, Modal } from "obsidian";
 import { Rating, State } from "ts-fsrs";
 import type RetainPlugin from "../main";
-import { localDate } from "../store";
+import { DAY_MS, localDate } from "../store";
 import { header, iconButton, setupModal } from "./RetainModal";
 
 const DAYS = 30;
-const DAY_MS = 86_400_000;
 
 function addDays(d: Date, n: number): Date {
 	const out = new Date(d);
@@ -70,7 +69,7 @@ export class StatsModal extends Modal {
 			const d = localDate(addDays(now, i - DAYS + 1));
 			return { label: d, value: perDay.get(d) ?? 0 };
 		});
-		this.bars(body, `Reviews, last ${DAYS} days`, past, "Today");
+		this.bars(body, `Reviews, last ${DAYS} days`, past, [`${DAYS} days ago`, "Today"]);
 
 		// Due forecast, next 30 days (overdue counts as today)
 		const forecast = Array.from({ length: DAYS }, (_, i) => ({ label: localDate(addDays(now, i)), value: 0 }));
@@ -81,14 +80,14 @@ export class StatsModal extends Modal {
 			const i = due <= now ? 0 : index.get(localDate(due));
 			if (i !== undefined) forecast[i].value++;
 		}
-		this.bars(body, `Due, next ${DAYS} days`, forecast, "In 30 days", true);
+		this.bars(body, `Due, next ${DAYS} days`, forecast, ["Today", `In ${DAYS} days`]);
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
 	}
 
-	private bars(parent: HTMLElement, title: string, data: { label: string; value: number }[], endLabel: string, future = false): void {
+	private bars(parent: HTMLElement, title: string, data: { label: string; value: number }[], axisLabels: [string, string]): void {
 		const section = parent.createDiv("retain-chart");
 		const total = data.reduce((s, d) => s + d.value, 0);
 		section.createDiv({ cls: "retain-chart-title", text: `${title} · ${total}` });
@@ -101,7 +100,6 @@ export class StatsModal extends Modal {
 			if (d.value === 0) bar.addClass("is-empty");
 		}
 		const axis = section.createDiv("retain-axis");
-		axis.createSpan({ text: future ? "Today" : `${DAYS} days ago` });
-		axis.createSpan({ text: future ? endLabel : "Today" });
+		for (const text of axisLabels) axis.createSpan({ text });
 	}
 }

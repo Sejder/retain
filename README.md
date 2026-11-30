@@ -121,7 +121,11 @@ Retain makes no network requests. To build the card index, it lists the markdown
 | **Open stats** | |
 | **Rescan vault** | Rebuilds the card index |
 
-**In a review:** <kbd>Space</kbd>/<kbd>Enter</kbd> shows the answer, then grades Good · <kbd>1</kbd>–<kbd>4</kbd> grade · <kbd>U</kbd> or <kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd> undo · <kbd>E</kbd> edit · <kbd>O</kbd> open in note · <kbd>Esc</kbd> close.
+**In a review:** <kbd>Space</kbd>/<kbd>Enter</kbd> shows the answer, then grades Good · <kbd>1</kbd>–<kbd>4</kbd> grade · <kbd>U</kbd> or <kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd> undo · <kbd>E</kbd> edit · <kbd>O</kbd> open in note · <kbd>Esc</kbd> close. <kbd>Tab</kbd> moves between buttons and decks.
+
+Cards you get wrong or rate Hard come back later in the same session. Once nothing else is left, they're shown a little early, taking turns, but never sooner than a minute after you answered them. If you've just answered all of them, Retain shows a short countdown and continues by itself; press <kbd>Space</kbd> to review right away.
+
+Review data syncs through the data file. If it changes while Obsidian is open, for example from another device, Retain merges it in: for each card the most recent review wins, and both review logs are kept.
 
 ## Settings
 
@@ -153,11 +157,11 @@ gh attestation verify main.js --repo Sejder/retain
 
 ## Development
 
-The repo includes a [devenv](https://devenv.sh) environment. Entering the directory activates it and installs the dependencies. Without devenv, any Node 22 works.
+The repo includes a [devenv](https://devenv.sh) environment. Entering the directory activates it and installs the dependencies. Without devenv, any Node 24 works.
 
 ```sh
 npm run dev      # rebuild on change and copy into $VAULT/.obsidian/plugins/retain
-npm test         # unit tests (parser, card store, queue)
+npm test         # unit tests (parser, card store, queue, scheduler)
 npm run build    # type-check + production bundle
 ```
 

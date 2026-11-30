@@ -62,7 +62,7 @@ export interface Snapshot {
 
 export const ORPHAN_DAYS = 30;
 const FUZZY_THRESHOLD = 0.75;
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 
 export function emptyData(): RetainData {
 	return { settings: { ...DEFAULT_SETTINGS }, cards: {}, log: [], newToday: { date: "", count: {} } };
@@ -424,7 +424,8 @@ export class CardStore {
 
 	/** Due date for reviewed cards, null for new ones. */
 	due(id: string): Date | null {
-		return this.isNew(id) ? null : new Date((this.data.cards[id].fsrs as StoredFsrs).dueAt);
+		const s = this.data.cards[id]?.fsrs;
+		return !s || isLegacy(s) || s.state === State.New ? null : new Date(s.dueAt);
 	}
 
 	/** Saves a graded card and logs the review. Returns the log entry, for undo. */

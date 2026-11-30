@@ -9,7 +9,7 @@ updates:
       dev-dependencies:
         update-types: [minor, patch]
     ignore:
-      # Node types track the runtime version (22), not the latest release.
+      # Node types track the Node version used for development and CI (24), not the latest release.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 

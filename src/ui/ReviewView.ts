@@ -1,12 +1,12 @@
-import { Component, debounce, MarkdownRenderer, Notice, setIcon } from "obsidian";
+import { Component, debounce, MarkdownRenderer, Notice } from "obsidian";
 import { Grade, Rating } from "ts-fsrs";
 import type RetainPlugin from "../main";
 import { buildCramQueue, buildReviewQueue, CardFilter, Session } from "../queue";
-import { GRADES } from "../scheduler";
+import { formatWait, GRADES } from "../scheduler";
 import { LiveCard, localDate, Snapshot } from "../store";
 import { header, iconButton, Mode, RetainModal } from "./RetainModal";
 
-const GRADE_LABELS: Record<number, string> = {
+const GRADE_LABELS: Record<Grade, string> = {
 	[Rating.Again]: "Again",
 	[Rating.Hard]: "Hard",
 	[Rating.Good]: "Good",
@@ -56,9 +56,11 @@ export class ReviewView {
 	/** Keyboard handling; returns false when the key was used. */
 	handleKey(evt: KeyboardEvent): boolean {
 		const target = evt.target as HTMLElement | null;
-		// The modal's own Escape handler would close the whole review, so leave the editor here instead.
+		// Escape leaves the editor; returning false stops RetainModal from closing the review.
 		if (this.editing && evt.key === "Escape") return this.stopEditing(), false;
 		if (this.editing || target?.closest("input, textarea, select")) return true;
+		// Enter or Space on a focused button presses that button, not the review shortcut.
+		if ((evt.key === " " || evt.key === "Enter") && target?.closest("button, [role=button], a")) return true;
 		const mod = evt.ctrlKey || evt.metaKey;
 		if (mod && evt.key.toLowerCase() === "z") return this.undo(), false;
 		if (mod || evt.altKey) return true;
@@ -173,15 +175,22 @@ export class ReviewView {
 		this.component = new Component();
 		this.component.load();
 		this.el.empty();
+		// Keys go to the review, not to whichever header button Obsidian focused when the modal opened.
+		// Tabbing to a button still lets Enter/Space press it (see handleKey).
+		if (!this.editing) {
+			this.el.tabIndex = -1;
+			const focus = () => !this.editing && this.el.focus({ preventScroll: true });
+			focus();
+			// Obsidian focuses the modal's first button right after it opens; take focus back.
+			window.setTimeout(focus, 0);
+		}
 
 		const h = header(this.el, this.mode === "cram" ? "shuffle" : "layers", this.label);
 		h.el.addClass("retain-review-header");
-		const back = h.el.createDiv({ cls: "clickable-icon retain-icon-button", attr: { "aria-label": "Back to decks" } });
-		setIcon(back, "arrow-left");
-		back.addEventListener("click", () => this.modal.showDecks());
-		h.el.prepend(back);
+		h.el.prepend(iconButton(h.el, "arrow-left", "Back to decks", () => this.modal.showDecks()));
 
-		if (this.current) h.right.createDiv({ cls: "retain-remaining", text: `${this.session.remaining + 1} left` });
+		const left = this.session.remaining + (this.current ? 1 : 0);
+		if (left) h.right.createDiv({ cls: "retain-remaining", text: `${left} left` });
 		const undo = iconButton(h.right, "undo-2", "Undo (U)", () => this.undo());
 		undo.toggleClass("is-disabled", this.undoStack.length === 0);
 		if (this.current) {
@@ -202,12 +211,12 @@ export class ReviewView {
 			if (waiting) {
 				// Only cards answered moments ago are left; they come back once a minimum gap has passed.
 				const title = done.createDiv({ cls: "retain-done-title" });
-				const setTitle = () => title.setText(`Next card in ${formatWait(this.session.nextAvailable!.getTime() - Date.now())}`);
-				setTitle();
+				const setTitle = (at: Date) => title.setText(`Next card in ${formatWait(at.getTime() - Date.now())}`);
+				setTitle(waiting);
 				const n = this.session.remaining;
 				done.createDiv({
 					cls: "retain-done-sub",
-					text: `${n === 1 ? "The last card comes" : `The last ${n} cards come`} back after a short pause. It continues by itself.`,
+					text: `${n === 1 ? "1 card is" : `${n} cards are`} waiting for their next step. Retain continues automatically, or press Space to review now.`,
 				});
 				new ButtonRow(done)
 					.button("Back to decks", false, () => this.modal.showDecks())
@@ -215,8 +224,8 @@ export class ReviewView {
 				this.component.registerInterval(
 					window.setInterval(() => {
 						const next = this.session.nextAvailable;
-						if (this.refill() || (next && next.getTime() <= Date.now())) this.nextCard();
-						else setTitle();
+						if (this.refill() || !next || next.getTime() <= Date.now()) this.nextCard();
+						else setTitle(next);
 					}, 2_000),
 				);
 				return;
@@ -270,8 +279,12 @@ export class ReviewView {
 		const a = this.editField(form, "Answer", card.answer, card.path);
 		form.createDiv({ cls: "retain-edit-hint", text: "A line break makes it a multiline card. Ctrl/Cmd+Enter saves." });
 
+		let saving = false;
 		const save = async () => {
-			const updated = await this.plugin.editCard(card, q.value, a.value);
+			// Ctrl+Enter twice in a row would otherwise rewrite the note twice from a stale card.
+			if (saving) return;
+			saving = true;
+			const updated = await this.plugin.editCard(card, q.value, a.value).finally(() => (saving = false));
 			if (!updated) return;
 			for (const e of this.undoStack) {
 				if (e.id !== card.id) continue;
@@ -319,13 +332,6 @@ export class ReviewView {
 	private renderMarkdown(el: HTMLElement, md: string): void {
 		void MarkdownRenderer.render(this.plugin.app, md, el, this.current?.path ?? "", this.component);
 	}
-}
-
-function formatWait(ms: number): string {
-	const s = Math.max(1, Math.ceil(ms / 1000));
-	if (s < 60) return `${s} second${s === 1 ? "" : "s"}`;
-	const min = Math.ceil(s / 60);
-	return `${min} minute${min === 1 ? "" : "s"}`;
 }
 
 class ButtonRow {

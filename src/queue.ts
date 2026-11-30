@@ -112,11 +112,18 @@ export function deckTree(store: CardStore, now: Date, newLimit: number, today: s
 	return root;
 }
 
+/** A card on a learning step: when it's due and when it was last answered (epoch ms). */
+interface Waiting {
+	id: string;
+	due: number;
+	answered: number;
+}
+
 /** Card order for one review sitting, including short-term relearning and undo. */
 export class Session {
 	private queue: string[];
 	/** Cards on a learning step: when they're due and when they were last answered. */
-	private learning: { id: string; due: number; answered: number }[] = [];
+	private learning: Waiting[] = [];
 
 	constructor(ids: string[]) {
 		this.queue = [...ids];
@@ -161,8 +168,8 @@ export class Session {
 	}
 
 	private pickLearning(
-		ok: (l: Session["learning"][number]) => boolean,
-		order: (a: Session["learning"][number], b: Session["learning"][number]) => number,
+		ok: (l: Waiting) => boolean,
+		order: (a: Waiting, b: Waiting) => number,
 	): string | null {
 		const pick = this.learning.filter(ok).sort(order)[0];
 		if (!pick) return null;

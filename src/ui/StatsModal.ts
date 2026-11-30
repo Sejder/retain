@@ -35,9 +35,10 @@ export class StatsModal extends Modal {
 
 		// Cards by state
 		const states = { New: 0, Learning: 0, Review: 0, Relearning: 0 };
+		const stateName = Object.fromEntries(Object.entries(State).map(([k, v]) => [v, k])) as Record<State, keyof typeof states>;
 		for (const id of store.live.keys()) {
 			const s = db.cards[id]?.fsrs.state ?? State.New;
-			states[State[s] as keyof typeof states]++;
+			states[stateName[s]]++;
 		}
 		const since = now.getTime() - DAYS * DAY_MS;
 		const recent = db.log.filter((e) => new Date(e.review).getTime() >= since);

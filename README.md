@@ -104,6 +104,8 @@ Review state is stored in `.obsidian/plugins/retain/data.json`, keyed by a hash 
 
 The data file syncs with the rest of your `.obsidian` folder (Obsidian Sync, iCloud, Nextcloud, git…).
 
+Since 0.2.4, Retain schedules with FSRS-7. When it first loads review data from an older version, it rebuilds each card's memory by replaying that card's review history, keeps every due date as it was, and saves the original file as `data.fsrs6-backup.json` next to `data.json`. Update Retain on all your devices: older versions can't read the new format.
+
 ## Privacy
 
 Retain makes no network requests. To build the card index, it lists the markdown files in your vault and reads only the notes that carry your flashcard tag, using Obsidian's metadata cache to tell them apart. Nothing leaves your device.

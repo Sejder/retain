@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { fsrs, Rating } from "ts-fsrs";
+import { Rating } from "ts-fsrs";
 import type { ParsedCard } from "../src/parser";
 import { buildCramQueue, buildReviewQueue, deckTree, LEARN_AHEAD_MS, Session } from "../src/queue";
+import { Scheduler } from "../src/scheduler";
+import { DEFAULT_SETTINGS } from "../src/settings";
 import { CardStore, emptyData, hashId } from "../src/store";
+
+const sched = await Scheduler.create({ ...DEFAULT_SETTINGS, fuzz: false });
 
 const NOW = new Date("2026-10-12T10:00:00Z");
 const TODAY = "2026-10-12";
@@ -16,8 +20,8 @@ function setup() {
 }
 
 function reviewAt(s: CardStore, q: string, when: Date) {
-	const { card: next, log } = fsrs().next(s.getFsrs(hashId(q), when), when, Rating.Good);
-	s.applyReview(hashId(q), next, log);
+	const { card: next, revlog } = sched.grade(s.getFsrs(hashId(q), when), when, Rating.Good);
+	s.applyReview(hashId(q), next, revlog);
 	return next;
 }
 

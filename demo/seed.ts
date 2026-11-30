@@ -2,8 +2,9 @@
 // Run with: npm run demo:seed
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { fsrs, Grade, Rating } from "ts-fsrs";
+import { Grade, Rating } from "ts-fsrs";
 import { parseNote } from "../src/parser";
+import { Scheduler } from "../src/scheduler";
 import { CardStore, emptyData, localDate } from "../src/store";
 
 const VAULT = join(import.meta.dirname, "vault");
@@ -27,7 +28,7 @@ for (const file of walk(VAULT)) {
 	store.reconcileFile(relative(VAULT, file), parseNote(readFileSync(file, "utf8"), data.settings));
 }
 
-const f = fsrs({ enable_fuzz: true });
+const f = await Scheduler.create(data.settings);
 const now = new Date();
 const ids = [...store.live.keys()];
 // Leave a few cards untouched so the deck list shows new cards.
@@ -47,8 +48,8 @@ for (let d = DAYS; d >= 4; d--) {
 		if (isNew) introduced++;
 		const r = rand();
 		const rating: Grade = r < 0.1 ? Rating.Again : r < 0.22 ? Rating.Hard : r < 0.9 ? Rating.Good : Rating.Easy;
-		const { card, log } = f.next(store.getFsrs(id, when), when, rating);
-		store.applyReview(id, card, log);
+		const { card, revlog } = f.grade(store.getFsrs(id, when), when, rating);
+		store.applyReview(id, card, revlog);
 	}
 }
 data.newToday = { date: localDate(now), count: {} };

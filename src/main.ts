@@ -21,9 +21,11 @@ export default class RetainPlugin extends Plugin {
 	private requestRescan = debounce(() => void this.rescan(false), 1000, true);
 
 	async onload(): Promise<void> {
-		this.db = normalizeData(await this.loadData());
+		const raw: unknown = await this.loadData();
+		this.db = normalizeData(raw);
 		this.store = new CardStore(this.db);
-		this.scheduler = new Scheduler(this.db.settings);
+		this.scheduler = await Scheduler.create(this.db.settings);
+		await this.migrateToFsrs7(raw);
 
 		this.addSettingTab(new RetainSettingTab(this.app, this));
 		this.addRibbonIcon("layers", "Review flashcards", () => this.openDecks());
@@ -82,8 +84,26 @@ export default class RetainPlugin extends Plugin {
 		for (const l of this.listeners) l();
 	}
 
+	/**
+	 * 0.2.4 moved from FSRS-6 to FSRS-7. Cards still holding FSRS-6 state get their memory rebuilt from the
+	 * review log. Runs on every load, so cards synced from a device on an older version are converted too.
+	 */
+	private async migrateToFsrs7(raw: unknown): Promise<void> {
+		if (!this.store.hasLegacy()) return;
+		const backup = `${this.manifest.dir}/data.fsrs6-backup.json`;
+		const { adapter } = this.app.vault;
+		if (!(await adapter.exists(backup))) await adapter.write(backup, JSON.stringify(raw, null, "\t"));
+		const { migrated, fallback } = this.store.migrateLegacy((h) => this.scheduler.replay(h));
+		await this.saveData(this.db);
+		console.info(
+			`Retain: moved ${migrated} cards to FSRS-7` +
+				(fallback ? `, ${fallback} without full history kept their old memory` : "") +
+				`. Backup: ${backup}`,
+		);
+	}
+
 	async saveSettings(rescan = false): Promise<void> {
-		this.scheduler.configure(this.db.settings);
+		this.scheduler = await Scheduler.create(this.db.settings);
 		await this.saveData(this.db);
 		if (rescan) this.requestRescan();
 	}

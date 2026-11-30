@@ -1,12 +1,26 @@
-import { Card, createEmptyCard, Rating, ReviewLog, State } from "ts-fsrs";
+import { Rating, State } from "ts-fsrs";
 import type { ParsedCard } from "./parser";
+import type { FsrsCard, FsrsRevlog, MemoryState, PastReview } from "./scheduler";
 import { DEFAULT_SETTINGS, RetainSettings } from "./settings";
 
-/** FSRS card with dates as ISO strings, as kept in data.json. */
-export type StoredFsrs = Omit<Card, "due" | "last_review"> & { due: string; last_review?: string };
+/** FSRS-7 card with dates as ISO strings, as kept in data.json. The card id is the key it's stored under. */
+export type StoredFsrs = Omit<FsrsCard, "cardId" | "dueAt" | "lastReviewAt"> & { dueAt: string; lastReviewAt: string | null };
+
+/** FSRS-6 card as written by Retain 0.2.3 and earlier (ts-fsrs 5). */
+export interface LegacyFsrs {
+	due: string;
+	stability: number;
+	difficulty: number;
+	scheduled_days: number;
+	learning_steps?: number;
+	reps: number;
+	lapses: number;
+	state: State;
+	last_review?: string;
+}
 
 export interface StoredCard {
-	fsrs: StoredFsrs;
+	fsrs: StoredFsrs | LegacyFsrs;
 	path: string;
 	question: string;
 	deck: string;
@@ -107,17 +121,76 @@ export function similarity(a: string, b: string): number {
 	return total === 0 ? 0 : (2 * overlap) / total;
 }
 
-export function serializeCard(c: Card): StoredFsrs {
-	return { ...c, due: c.due.toISOString(), last_review: c.last_review?.toISOString() };
+export function emptyCard(id: string, now: Date): FsrsCard {
+	return {
+		cardId: id,
+		stability: 0,
+		stabilityFast: 0,
+		difficulty: 0,
+		state: State.New,
+		scheduleStatus: "new",
+		dueAt: now,
+		lastReviewAt: null,
+		reps: 0,
+		lapses: 0,
+		scheduledDays: 0,
+		learningStep: 0,
+	};
 }
 
-export function deserializeCard(s: StoredFsrs): Card {
-	// Spread over an empty card so fields missing from older data get defaults.
+export function isLegacy(s: StoredFsrs | LegacyFsrs): s is LegacyFsrs {
+	return !("dueAt" in s);
+}
+
+export function serializeCard(c: FsrsCard): StoredFsrs {
+	const { cardId: _, dueAt, lastReviewAt, ...rest } = c;
+	return { ...rest, dueAt: dueAt.toISOString(), lastReviewAt: lastReviewAt?.toISOString() ?? null };
+}
+
+export function deserializeCard(id: string, s: StoredFsrs): FsrsCard {
 	return {
-		...createEmptyCard(new Date(s.due)),
+		// Spread over an empty card so fields missing from older or hand-edited data get defaults.
+		...emptyCard(id, new Date(s.dueAt)),
 		...s,
-		due: new Date(s.due),
-		last_review: s.last_review ? new Date(s.last_review) : undefined,
+		cardId: id,
+		dueAt: new Date(s.dueAt),
+		lastReviewAt: s.lastReviewAt ? new Date(s.lastReviewAt) : null,
+	};
+}
+
+/**
+ * Converts an FSRS-6 card to FSRS-7. Schedule fields carry over as they are, so due dates don't move;
+ * memory is rebuilt by replaying the card's reviews, since FSRS-6 memory isn't valid FSRS-7 memory.
+ * `history` is the card's logged reviews, oldest first. `replayed` is false when it was too short to replay.
+ */
+export function convertLegacy(
+	old: LegacyFsrs,
+	history: PastReview[],
+	replay: (h: PastReview[]) => MemoryState,
+): { fsrs: StoredFsrs; replayed: boolean } {
+	const status = old.state === State.New ? "new" : old.state === State.Review ? "review" : "learning";
+	let memory: MemoryState = { stability: 0, stabilityFast: 0, difficulty: 0 };
+	// Every review counts towards reps, so the last `reps` log entries are this card's history.
+	// Older entries can belong to an earlier card that had the same id.
+	const complete = old.reps > 0 && history.length >= old.reps;
+	if (complete) memory = replay(history.slice(-old.reps));
+	else if (old.state !== State.New) {
+		// History is incomplete (e.g. a hand-edited data file): keep the old memory rather than lose it.
+		memory = { stability: old.stability, stabilityFast: old.stability, difficulty: old.difficulty };
+	}
+	return {
+		fsrs: {
+			...memory,
+			state: old.state,
+			scheduleStatus: status,
+			dueAt: old.due,
+			lastReviewAt: old.last_review ?? null,
+			reps: old.reps,
+			lapses: old.lapses,
+			scheduledDays: old.scheduled_days,
+			learningStep: old.learning_steps ?? 0,
+		},
+		replayed: complete || old.state === State.New,
 	};
 }
 
@@ -250,22 +323,48 @@ export class CardStore {
 		for (const e of this.data.log) if (e.id === from) e.id = to;
 	}
 
-	getFsrs(id: string, now = new Date()): Card {
+	/** True when some cards still have FSRS-6 state, e.g. from before 0.2.4 or synced from an older install. */
+	hasLegacy(): boolean {
+		return Object.values(this.data.cards).some((c) => isLegacy(c.fsrs));
+	}
+
+	/** Moves FSRS-6 cards to FSRS-7 by replaying their review log. Returns how many fell back to old memory. */
+	migrateLegacy(replay: (h: PastReview[]) => MemoryState): { migrated: number; fallback: number } {
+		const history = new Map<string, PastReview[]>();
+		for (const e of this.data.log) {
+			let h = history.get(e.id);
+			if (!h) history.set(e.id, (h = []));
+			if (e.rating !== Rating.Manual) h.push({ rating: e.rating, reviewTime: new Date(e.review) });
+		}
+		let migrated = 0;
+		let fallback = 0;
+		for (const [id, s] of Object.entries(this.data.cards)) {
+			if (!isLegacy(s.fsrs)) continue;
+			const h = (history.get(id) ?? []).sort((a, b) => a.reviewTime.getTime() - b.reviewTime.getTime());
+			const r = convertLegacy(s.fsrs, h, replay);
+			s.fsrs = r.fsrs;
+			migrated++;
+			if (!r.replayed) fallback++;
+		}
+		return { migrated, fallback };
+	}
+
+	getFsrs(id: string, now = new Date()): FsrsCard {
 		const s = this.data.cards[id];
-		return s ? deserializeCard(s.fsrs) : createEmptyCard(now);
+		return s && !isLegacy(s.fsrs) ? deserializeCard(id, s.fsrs) : emptyCard(id, now);
 	}
 
 	isNew(id: string): boolean {
 		const s = this.data.cards[id];
-		return !s || s.fsrs.state === State.New;
+		return !s || isLegacy(s.fsrs) || s.fsrs.state === State.New;
 	}
 
 	/** Due date for reviewed cards, null for new ones. */
 	due(id: string): Date | null {
-		return this.isNew(id) ? null : new Date(this.data.cards[id].fsrs.due);
+		return this.isNew(id) ? null : new Date((this.data.cards[id].fsrs as StoredFsrs).dueAt);
 	}
 
-	applyReview(id: string, card: Card, log: ReviewLog): void {
+	applyReview(id: string, card: FsrsCard, log: FsrsRevlog): void {
 		const c = this.live.get(id);
 		const prev = this.data.cards[id];
 		this.data.cards[id] = {
@@ -278,9 +377,9 @@ export class CardStore {
 			id,
 			rating: log.rating,
 			state: log.state,
-			review: log.review.toISOString(),
-			due: log.due.toISOString(),
-			scheduledDays: log.scheduled_days,
+			review: log.reviewTime.toISOString(),
+			due: log.dueAt.toISOString(),
+			scheduledDays: log.scheduledDays,
 		});
 	}
 

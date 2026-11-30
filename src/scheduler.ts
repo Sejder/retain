@@ -1,7 +1,18 @@
-import { Card, FSRS, fsrs, generatorParameters, Grade, Rating, RecordLogItem } from "ts-fsrs";
+import { DefaultScheduler, DefaultSchedulerCard, DefaultSchedulerRevlog, Grade, Rating } from "ts-fsrs";
+import { Reschedule } from "ts-fsrs/reschedule";
 import type { RetainSettings } from "./settings";
 
 export const GRADES: Grade[] = [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy];
+
+/** FSRS-7 card state, as the scheduler works with it. */
+export type FsrsCard = DefaultSchedulerCard;
+export type FsrsRevlog = DefaultSchedulerRevlog;
+export type MemoryState = Pick<FsrsCard, "stability" | "stabilityFast" | "difficulty">;
+
+export interface PastReview {
+	rating: Grade;
+	reviewTime: Date;
+}
 
 export function formatInterval(ms: number): string {
 	const min = Math.max(1, Math.round(ms / 60_000));
@@ -14,32 +25,40 @@ export function formatInterval(ms: number): string {
 	return `${(d / 365).toFixed(1).replace(/\.0$/, "")}y`;
 }
 
+/** FSRS-7 via ts-fsrs's DefaultScheduler. Create with `Scheduler.create`, since the library sets up asynchronously. */
 export class Scheduler {
-	private f!: FSRS;
+	private constructor(private s: DefaultScheduler) {}
 
-	constructor(settings: RetainSettings) {
-		this.configure(settings);
-	}
-
-	configure(s: RetainSettings): void {
-		this.f = fsrs(
-			generatorParameters({
-				request_retention: s.retention,
-				maximum_interval: s.maxInterval,
-				enable_fuzz: s.fuzz,
+	static async create(settings: RetainSettings): Promise<Scheduler> {
+		return new Scheduler(
+			await DefaultScheduler({
+				desiredRetention: settings.retention,
+				maximumInterval: settings.maxInterval,
+				enableFuzz: settings.fuzz,
 			}),
 		);
 	}
 
-	grade(card: Card, now: Date, rating: Grade): RecordLogItem {
-		return this.f.next(card, now, rating);
+	newCard(id: string, now: Date): FsrsCard {
+		return this.s.newCard({ now, cardId: id });
+	}
+
+	grade(card: FsrsCard, now: Date, rating: Grade): { card: FsrsCard; revlog: FsrsRevlog } {
+		return this.s.review({ card, grade: rating, now });
 	}
 
 	/** Next interval for each grade, e.g. { 1: "1m", 2: "6m", 3: "10m", 4: "8d" }. */
-	preview(card: Card, now: Date): Record<Grade, string> {
-		const r = this.f.repeat(card, now);
+	preview(card: FsrsCard, now: Date): Record<Grade, string> {
 		const out = {} as Record<Grade, string>;
-		for (const g of GRADES) out[g] = formatInterval(r[g].card.due.getTime() - now.getTime());
+		for (const { grade, card: next } of this.s.preview({ card, now })) {
+			out[grade] = formatInterval(next.dueAt.getTime() - now.getTime());
+		}
 		return out;
+	}
+
+	/** Rebuilds FSRS-7 memory (stability, difficulty) from a card's full review history. */
+	replay(history: PastReview[]): MemoryState {
+		const { stability, stabilityFast, difficulty } = new Reschedule(this.s).replay({ history }).memoryState;
+		return { stability, stabilityFast, difficulty };
 	}
 }

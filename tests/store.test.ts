@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyCard, fsrs, Rating, State } from "ts-fsrs";
+import { Rating, State } from "ts-fsrs";
 import type { ParsedCard } from "../src/parser";
-import { CardStore, emptyData, hashId, ORPHAN_DAYS, similarity } from "../src/store";
+import { Scheduler } from "../src/scheduler";
+import { DEFAULT_SETTINGS } from "../src/settings";
+import { CardStore, emptyData, hashId, LegacyFsrs, ORPHAN_DAYS, similarity } from "../src/store";
 
 const card = (question: string, line = 0, deck = "d"): ParsedCard => ({ question, answer: "a", deck, line, endLine: line });
-const f = fsrs();
+const sched = await Scheduler.create({ ...DEFAULT_SETTINGS, fuzz: false });
 const NOW = new Date("2026-10-12T10:00:00Z");
 
 function review(store: CardStore, id: string, rating: typeof Rating.Good | typeof Rating.Again = Rating.Good) {
-	const { card: next, log } = f.next(store.getFsrs(id, NOW), NOW, rating);
-	store.applyReview(id, next, log);
+	const { card: next, revlog } = sched.grade(store.getFsrs(id, NOW), NOW, rating);
+	store.applyReview(id, next, revlog);
 }
 
 describe("ids", () => {
@@ -119,9 +121,77 @@ describe("CardStore", () => {
 		review(s, hashId("Q"));
 		const copy = new CardStore(JSON.parse(JSON.stringify(s.data)));
 		const c = copy.getFsrs(hashId("Q"));
-		expect(c.due).toBeInstanceOf(Date);
+		expect(c.dueAt).toBeInstanceOf(Date);
 		expect(c.state).not.toBe(State.New);
 		expect(c).toEqual(s.getFsrs(hashId("Q")));
-		expect(createEmptyCard().state).toBe(State.New);
+		expect(copy.getFsrs("unknown").state).toBe(State.New);
+	});
+});
+
+describe("FSRS-6 to FSRS-7 migration", () => {
+	/** Rewrites a card's stored state the way Retain 0.2.3 (ts-fsrs 5) stored it. */
+	function toLegacy(s: CardStore, id: string): LegacyFsrs {
+		const c = s.getFsrs(id);
+		const legacy: LegacyFsrs = {
+			due: c.dueAt.toISOString(),
+			stability: 99,
+			difficulty: 9,
+			scheduled_days: c.scheduledDays,
+			learning_steps: c.learningStep,
+			reps: c.reps,
+			lapses: c.lapses,
+			state: c.state,
+			last_review: c.lastReviewAt?.toISOString(),
+		};
+		s.data.cards[id].fsrs = legacy;
+		return legacy;
+	}
+
+	it("rebuilds memory from the log and keeps the schedule", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q"), card("R", 1)]);
+		const id = hashId("Q");
+		let c = s.getFsrs(id, NOW);
+		for (const [days, rating] of [[0, Rating.Good], [3, Rating.Again], [3.01, Rating.Good], [10, Rating.Easy]] as const) {
+			const when = new Date(NOW.getTime() + days * 86_400_000);
+			const r = sched.grade(c, when, rating);
+			s.applyReview(id, r.card, r.revlog);
+			c = r.card;
+		}
+		toLegacy(s, id);
+		s.data.cards[hashId("R")] = { ...s.data.cards[id], fsrs: { due: NOW.toISOString(), stability: 0, difficulty: 0, scheduled_days: 0, reps: 0, lapses: 0, state: State.New } };
+		expect(s.hasLegacy()).toBe(true);
+
+		expect(s.migrateLegacy((h) => sched.replay(h))).toEqual({ migrated: 2, fallback: 0 });
+		expect(s.hasLegacy()).toBe(false);
+		expect(s.getFsrs(id)).toEqual(c);
+		expect(s.isNew(hashId("R"))).toBe(true);
+		expect(s.getFsrs(hashId("R")).stability).toBe(0);
+	});
+
+	it("ignores older log entries from an earlier card with the same id", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		const id = hashId("Q");
+		s.data.log.push({ id, rating: Rating.Again, state: State.New, review: "2025-01-01T00:00:00Z", due: "2025-01-01T00:00:00Z", scheduledDays: 0 });
+		review(s, id);
+		const live = s.getFsrs(id);
+		toLegacy(s, id);
+		s.migrateLegacy((h) => sched.replay(h));
+		expect(s.getFsrs(id)).toEqual(live);
+	});
+
+	it("keeps old memory when the log is incomplete", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		const id = hashId("Q");
+		review(s, id);
+		const due = s.due(id);
+		toLegacy(s, id);
+		s.data.log = [];
+		expect(s.migrateLegacy((h) => sched.replay(h))).toEqual({ migrated: 1, fallback: 1 });
+		const c = s.getFsrs(id);
+		expect([c.stability, c.stabilityFast, c.difficulty]).toEqual([99, 99, 9]);
+		expect(s.due(id)).toEqual(due);
 	});
 });

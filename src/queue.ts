@@ -2,6 +2,8 @@ import type { CardStore, LiveCard } from "./store";
 
 /** Graded cards falling due within this window come back in the same session. */
 export const LEARN_AHEAD_MS = 20 * 60_000;
+/** A card shown ahead of its step never comes back sooner than this after it was answered. */
+export const MIN_GAP_MS = 60_000;
 
 export interface CardFilter {
 	/** Deck path; includes subdecks. */
@@ -113,7 +115,8 @@ export function deckTree(store: CardStore, now: Date, newLimit: number, today: s
 /** Card order for one review sitting, including short-term relearning and undo. */
 export class Session {
 	private queue: string[];
-	private learning: { id: string; due: number }[] = [];
+	/** Cards on a learning step: when they're due and when they were last answered. */
+	private learning: { id: string; due: number; answered: number }[] = [];
 
 	constructor(ids: string[]) {
 		this.queue = [...ids];
@@ -123,18 +126,48 @@ export class Session {
 		return this.queue.length + this.learning.length;
 	}
 
+	/**
+	 * The next card to show, or null when nothing can be shown yet.
+	 *
+	 * Order: learning cards that are due, then the queue. When only cards on a learning step are left,
+	 * they're shown early, in the order they were answered, so each waiting card gets a turn. Going by due
+	 * time instead would let a card rated Hard (short step) jump ahead every time it's re-rated, while
+	 * cards rated Good never come up. A card is never shown again within MIN_GAP_MS of answering it.
+	 */
 	next(now: Date): string | null {
-		this.learning.sort((a, b) => a.due - b.due);
-		if (this.learning.length && this.learning[0].due <= now.getTime()) return this.learning.shift()!.id;
+		const t = now.getTime();
+		const due = this.pickLearning((l) => l.due <= t, (a, b) => a.due - b.due);
+		if (due) return due;
 		if (this.queue.length) return this.queue.shift()!;
-		// Nothing else left: learn ahead rather than ending with cards a few minutes away.
-		if (this.learning.length) return this.learning.shift()!.id;
-		return null;
+		return this.pickLearning((l) => t - l.answered >= MIN_GAP_MS, (a, b) => a.answered - b.answered);
+	}
+
+	/** When `next` will have a card again, if cards are waiting on a learning step. */
+	get nextAvailable(): Date | null {
+		if (!this.learning.length) return null;
+		return new Date(Math.min(...this.learning.map((l) => Math.min(l.due, l.answered + MIN_GAP_MS))));
+	}
+
+	/** Shows the waiting card answered longest ago, without waiting for the minimum gap. */
+	studyAhead(): string | null {
+		return this.pickLearning(() => true, (a, b) => a.answered - b.answered);
 	}
 
 	/** Brings a graded card back this session if it is due again soon. */
 	requeue(id: string, due: Date, now: Date): void {
-		if (due.getTime() - now.getTime() <= LEARN_AHEAD_MS) this.learning.push({ id, due: due.getTime() });
+		if (due.getTime() - now.getTime() <= LEARN_AHEAD_MS) {
+			this.learning.push({ id, due: due.getTime(), answered: now.getTime() });
+		}
+	}
+
+	private pickLearning(
+		ok: (l: Session["learning"][number]) => boolean,
+		order: (a: Session["learning"][number], b: Session["learning"][number]) => number,
+	): string | null {
+		const pick = this.learning.filter(ok).sort(order)[0];
+		if (!pick) return null;
+		this.learning.splice(this.learning.indexOf(pick), 1);
+		return pick.id;
 	}
 
 	/**
@@ -170,8 +203,9 @@ export class Session {
 		this.queue.unshift(id);
 	}
 
-	remove(id: string): void {
-		this.learning = this.learning.filter((l) => l.id !== id);
-		this.queue = this.queue.filter((q) => q !== id);
+	/** Drops cards that no longer pass `keep`, e.g. ones deleted from their notes. */
+	retain(keep: (id: string) => boolean): void {
+		this.learning = this.learning.filter((l) => keep(l.id));
+		this.queue = this.queue.filter(keep);
 	}
 }

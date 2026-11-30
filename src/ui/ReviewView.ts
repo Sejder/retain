@@ -64,7 +64,11 @@ export class ReviewView {
 		if (mod || evt.altKey) return true;
 
 		if (evt.key === " " || evt.key === "Enter") {
-			if (!this.current) return true;
+			if (!this.current) {
+				if (!this.session.nextAvailable) return true;
+				this.nextCard(true);
+				return false;
+			}
 			if (this.revealed) this.grade(Rating.Good);
 			else this.reveal();
 			return false;
@@ -93,11 +97,13 @@ export class ReviewView {
 		return this.session.add(ids, (id) => store.isNew(id));
 	}
 
-	private nextCard(): void {
+	/** Shows the next card. `ahead` skips the minimum gap when only just-answered cards are left. */
+	private nextCard(ahead = false): void {
 		this.refill();
-		let id = this.session.next(new Date());
-		// Skip cards deleted from their notes since the session started.
-		while (id !== null && !this.plugin.store.live.has(id)) id = this.session.next(new Date());
+		// Drop cards deleted from their notes since the session started.
+		const { live } = this.plugin.store;
+		this.session.retain((id) => live.has(id));
+		const id = this.session.next(new Date()) ?? (ahead ? this.session.studyAhead() : null);
 		this.current = id === null ? null : this.plugin.store.live.get(id)!;
 		this.revealed = false;
 		this.editing = false;
@@ -192,6 +198,29 @@ export class ReviewView {
 
 		if (!this.current) {
 			const done = this.el.createDiv("retain-done");
+			const waiting = this.session.nextAvailable;
+			if (waiting) {
+				// Only cards answered moments ago are left; they come back once a minimum gap has passed.
+				const title = done.createDiv({ cls: "retain-done-title" });
+				const setTitle = () => title.setText(`Next card in ${formatWait(this.session.nextAvailable!.getTime() - Date.now())}`);
+				setTitle();
+				const n = this.session.remaining;
+				done.createDiv({
+					cls: "retain-done-sub",
+					text: `${n === 1 ? "The last card comes" : `The last ${n} cards come`} back after a short pause. It continues by itself.`,
+				});
+				new ButtonRow(done)
+					.button("Back to decks", false, () => this.modal.showDecks())
+					.button("Review now", true, () => this.nextCard(true), "Space");
+				this.component.registerInterval(
+					window.setInterval(() => {
+						const next = this.session.nextAvailable;
+						if (this.refill() || (next && next.getTime() <= Date.now())) this.nextCard();
+						else setTitle();
+					}, 2_000),
+				);
+				return;
+			}
 			done.createDiv({ cls: "retain-done-title", text: "All done for now" });
 			done.createDiv({
 				cls: "retain-done-sub",
@@ -290,6 +319,13 @@ export class ReviewView {
 	private renderMarkdown(el: HTMLElement, md: string): void {
 		void MarkdownRenderer.render(this.plugin.app, md, el, this.current?.path ?? "", this.component);
 	}
+}
+
+function formatWait(ms: number): string {
+	const s = Math.max(1, Math.ceil(ms / 1000));
+	if (s < 60) return `${s} second${s === 1 ? "" : "s"}`;
+	const min = Math.ceil(s / 60);
+	return `${min} minute${min === 1 ? "" : "s"}`;
 }
 
 class ButtonRow {

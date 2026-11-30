@@ -71,14 +71,76 @@ describe("deckTree", () => {
 });
 
 describe("Session", () => {
-	it("brings soon-due cards back, learning ahead at the end", () => {
+	const at = (min: number) => new Date(NOW.getTime() + min * 60_000);
+
+	it("brings soon-due cards back, due ones first, then learning ahead", () => {
+		const ses = new Session(["a", "b", "c"]);
+		expect(ses.next(at(0))).toBe("a");
+		ses.requeue("a", at(1), at(0));
+		ses.requeue("x", new Date(at(0).getTime() + LEARN_AHEAD_MS + 1), at(0)); // too far: dropped
+		expect(ses.next(at(0))).toBe("b");
+		expect(ses.next(at(1))).toBe("a"); // due: ahead of the queue
+		expect(ses.next(at(1))).toBe("c");
+		expect(ses.next(at(1))).toBeNull();
+	});
+
+	it("rotates through waiting cards instead of looping on Hard ones", () => {
+		const ses = new Session(["good", "hard"]);
+		ses.next(at(0));
+		ses.requeue("good", at(10), at(0)); // Good: 10m step
+		ses.next(at(0.1));
+		ses.requeue("hard", at(6.1), at(0.1)); // Hard: 6m step
+		const seen: string[] = [];
+		for (let m = 1.2; m < 5; m += 0.3) {
+			const id = ses.next(at(m));
+			if (!id) continue;
+			seen.push(id);
+			ses.requeue(id, at(m + (id === "hard" ? 6 : 10)), at(m));
+		}
+		expect(seen.slice(0, 4)).toEqual(["good", "hard", "good", "hard"]);
+	});
+
+	it("waits at least a minute before showing a just-answered card again", () => {
+		const ses = new Session(["a"]);
+		ses.next(at(0));
+		ses.requeue("a", at(10), at(0));
+		expect(ses.next(at(0.5))).toBeNull();
+		expect(ses.nextAvailable).toEqual(at(1));
+		expect(ses.next(at(1))).toBe("a");
+		expect(ses.nextAvailable).toBeNull();
+	});
+
+	it("a short step comes back when due, even within the gap", () => {
+		const ses = new Session([]);
+		ses.requeue("a", new Date(NOW.getTime() + 30_000), NOW);
+		expect(ses.nextAvailable).toEqual(new Date(NOW.getTime() + 30_000));
+		expect(ses.next(new Date(NOW.getTime() + 30_000))).toBe("a");
+	});
+
+	it("undo takes a waiting card out of learning instead of duplicating it", () => {
+		const ses = new Session([]);
+		ses.requeue("a", at(5), at(0));
+		ses.putBack("a");
+		expect(ses.remaining).toBe(1);
+		expect(ses.next(at(0))).toBe("a");
+		expect(ses.next(at(10))).toBeNull();
+	});
+
+	it("drops deleted cards", () => {
 		const ses = new Session(["a", "b"]);
-		expect(ses.next(NOW)).toBe("a");
-		ses.requeue("a", new Date(NOW.getTime() + 60_000), NOW);
-		ses.requeue("x", new Date(NOW.getTime() + LEARN_AHEAD_MS + 1), NOW); // too far: dropped
-		expect(ses.next(NOW)).toBe("b");
-		expect(ses.next(NOW)).toBe("a");
-		expect(ses.next(NOW)).toBeNull();
+		ses.requeue("c", at(5), at(0));
+		ses.retain((id) => id !== "a" && id !== "c");
+		expect(ses.remaining).toBe(1);
+		expect(ses.nextAvailable).toBeNull();
+	});
+
+	it("studies ahead past the gap only when asked", () => {
+		const ses = new Session([]);
+		ses.requeue("b", at(2), at(0.2));
+		ses.requeue("a", at(5), at(0.1));
+		expect(ses.next(at(0.3))).toBeNull();
+		expect(ses.studyAhead()).toBe("a");
+		expect(ses.remaining).toBe(1);
 	});
 
 	it("adds cards that fall due mid-session, reviews before new cards", () => {
@@ -88,7 +150,8 @@ describe("Session", () => {
 		ses.requeue("r1", new Date(NOW.getTime() + 60_000), NOW);
 		// r1 is already in learning and n1 is still queued, so only r2 and n3 are new to the session.
 		expect(ses.add(["r1", "r2", "n1", "n3"], isNew)).toBe(2);
-		expect([ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW)]).toEqual([
+		const later = new Date(NOW.getTime() + 60_000);
+		expect([ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(NOW), ses.next(later)]).toEqual([
 			"r2",
 			"n1",
 			"n2",

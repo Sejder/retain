@@ -279,7 +279,7 @@ try {
 	await theme("obsidian");
 	await js("app.commands.executeCommandById('retain:review-current-note')");
 	await waitFor("document.querySelector('.retain-question')");
-	// Compare review state, not the next card's text: with one card left, learn-ahead shows the same card again.
+	// Compare review state, not just the next card's text.
 	const reviewState = () =>
 		js(`JSON.stringify({ q: document.querySelector('.retain-question')?.textContent, revealed: !!document.querySelector('.retain-answer'), log: app.plugins.plugins.retain.db.log.length })`).then(JSON.parse);
 	const before = await reviewState();
@@ -322,6 +322,25 @@ try {
 	console.log(`  edit saves to note and keeps history: ${JSON.stringify(editOk)}`);
 	ok = ok && editOk.onDisk && editOk.kept && editOk.shown;
 	await sleep(1500);
+
+	// Rate what's left Again: just-answered cards wait a short gap instead of coming straight back.
+	let agains = 0;
+	for (; agains < 30 && (await js("!!document.querySelector('.retain-question')")); agains++) {
+		await key(" ");
+		await key("1");
+	}
+	await sleep(300);
+	const waitTitle = await js("document.querySelector('.retain-done-title')?.textContent ?? ''");
+	await shot("waiting-dark");
+	await key(" ");
+	await sleep(300);
+	const aheadOk = await js("!!document.querySelector('.retain-question')");
+	const waitOk = waitTitle.startsWith("Next card in") && aheadOk;
+	console.log(`  just-answered cards wait a short gap, Review now shows one: ${waitOk ? "ok" : "FAIL " + JSON.stringify({ waitTitle, aheadOk })}`);
+	ok = ok && waitOk;
+	// Undo those grades so later checks find cards due again.
+	for (let i = 0; i < agains; i++) await key("u");
+	await sleep(300);
 
 	// Cram through the Danish deck to reach the "done" screen; cram doesn't touch data.json.
 	await closeModals();

@@ -128,6 +128,15 @@ describe("CardStore", () => {
 	});
 });
 
+describe("scheduler", () => {
+	it("takes new cards through learning steps on Good", () => {
+		const s = new CardStore(emptyData());
+		s.reconcileFile("a.md", [card("Q")]);
+		const p = sched.preview(s.getFsrs(hashId("Q"), NOW), NOW);
+		expect([p[Rating.Again], p[Rating.Hard], p[Rating.Good]]).toEqual(["1m", "6m", "10m"]);
+	});
+});
+
 describe("FSRS-6 to FSRS-7 migration", () => {
 	/** Rewrites a card's stored state the way Retain 0.2.3 (ts-fsrs 5) stored it. */
 	function toLegacy(s: CardStore, id: string): LegacyFsrs {

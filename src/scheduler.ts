@@ -35,6 +35,8 @@ export class Scheduler {
 				desiredRetention: settings.retention,
 				maximumInterval: settings.maxInterval,
 				enableFuzz: settings.fuzz,
+				// FSRS-7 would otherwise skip learning steps on new cards (Good → days instead of 10m).
+				allowModelOverride: false,
 			}),
 		);
 	}

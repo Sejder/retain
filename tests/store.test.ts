@@ -7,7 +7,7 @@ const card = (question: string, line = 0, deck = "d"): ParsedCard => ({ question
 const f = fsrs();
 const NOW = new Date("2026-10-12T10:00:00Z");
 
-function review(store: CardStore, id: string, rating: Rating.Good | Rating.Again = Rating.Good) {
+function review(store: CardStore, id: string, rating: typeof Rating.Good | typeof Rating.Again = Rating.Good) {
 	const { card: next, log } = f.next(store.getFsrs(id, NOW), NOW, rating);
 	store.applyReview(id, next, log);
 }

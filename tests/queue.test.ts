@@ -38,6 +38,36 @@ describe("buildReviewQueue", () => {
 		expect(q).toEqual([hashId("a3"), hashId("a1")]);
 	});
 
+	it("puts earlier due days first and shuffles cards within a day", () => {
+		const s = setup();
+		const day = 86_400_000;
+		for (const [q, ago] of [["a1", 30], ["a2", 30], ["b1", 20]] as const) {
+			const when = new Date(NOW.getTime() - ago * day);
+			reviewAt(s, q, when);
+			reviewAt(s, q, new Date(when.getTime() + 600_000));
+		}
+		const [a1, a2, b1] = ["a1", "a2", "b1"].map(hashId);
+		const q = (rng: () => number) => buildReviewQueue(s, { deck: "ml" }, NOW, 0, TODAY, rng);
+		// rng near 1 leaves the order alone; rng 0 swaps the pair. Either way b1 (due later) comes last.
+		expect(q(() => 0.999)).toEqual([a1, a2, b1]);
+		expect(q(() => 0)).toEqual([a2, a1, b1]);
+	});
+
+	it("puts due cards on a learning step first, by due time, ahead of shuffled reviews", () => {
+		const s = setup();
+		const when = new Date(NOW.getTime() - 30 * 86_400_000);
+		for (const q of ["a1", "a2"]) {
+			reviewAt(s, q, when);
+			reviewAt(s, q, new Date(when.getTime() + 600_000));
+		}
+		// One Good on a new card puts it on a minutes-long learning step, due before NOW.
+		reviewAt(s, "b2", new Date(NOW.getTime() - 3_600_000));
+		reviewAt(s, "b1", new Date(NOW.getTime() - 7_200_000));
+		expect(s.inLearning(hashId("b1"))).toBe(true);
+		const q = buildReviewQueue(s, { deck: "ml" }, NOW, 0, TODAY, () => 0);
+		expect(q).toEqual(["b1", "b2", "a2", "a1"].map(hashId));
+	});
+
 	it("filters by deck prefix and by note", () => {
 		const s = setup();
 		expect(buildReviewQueue(s, { deck: "bio" }, NOW, 20, TODAY)).toEqual([hashId("c1")]);

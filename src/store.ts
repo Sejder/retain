@@ -428,6 +428,12 @@ export class CardStore {
 		return !s || isLegacy(s) || s.state === State.New ? null : new Date(s.dueAt);
 	}
 
+	/** True for reviewed cards on a learning or relearning step (minute-scale due times). */
+	inLearning(id: string): boolean {
+		const s = this.data.cards[id]?.fsrs;
+		return !!s && !isLegacy(s) && (s.state === State.Learning || s.state === State.Relearning);
+	}
+
 	/** Saves a graded card and logs the review. Returns the log entry, for undo. */
 	applyReview(id: string, card: FsrsCard, log: FsrsRevlog): LogEntry {
 		const c = this.live.get(id);

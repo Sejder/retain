@@ -1,4 +1,4 @@
-import type { CardStore, LiveCard } from "./store";
+import { type CardStore, type LiveCard, localDate } from "./store";
 
 /** Graded cards falling due within this window come back in the same session. */
 export const LEARN_AHEAD_MS = 20 * 60_000;
@@ -39,33 +39,58 @@ function newCardsToday(cards: LiveCard[], store: CardStore, limit: number, today
 	return out;
 }
 
-/** Due cards (oldest first), then today's new cards. */
+/** Shuffles in place (Fisher-Yates) and returns the array. `rng` returns values in [0, 1), like Math.random. */
+function shuffle<T>(xs: T[], rng: () => number): T[] {
+	for (let i = xs.length - 1; i > 0; i--) {
+		const j = Math.floor(rng() * (i + 1));
+		[xs[i], xs[j]] = [xs[j], xs[i]];
+	}
+	return xs;
+}
+
+/**
+ * Due cards on a learning step (by due time), then other due cards, oldest due day first and shuffled
+ * within each day, then today's new cards in note order. Shuffling within a day keeps cards learned
+ * together from always coming back in the same sequence, where one card's answer could cue the next.
+ * Learning steps are minutes long, so those cards keep their exact order.
+ */
 export function buildReviewQueue(
 	store: CardStore,
 	filter: CardFilter,
 	now: Date,
 	newLimit: number,
 	today: string,
+	rng = Math.random,
 ): string[] {
 	const cards = [...store.live.values()].filter((c) => matches(c, filter));
-	const due = cards
-		.filter((c) => {
-			const d = store.due(c.id);
-			return d !== null && d <= now;
-		})
-		.sort((a, b) => store.due(a.id)!.getTime() - store.due(b.id)!.getTime());
+	const learning: { id: string; due: number }[] = [];
+	const byDay = new Map<string, string[]>();
+	for (const c of cards) {
+		const d = store.due(c.id);
+		if (d === null || d > now) continue;
+		if (store.inLearning(c.id)) {
+			learning.push({ id: c.id, due: d.getTime() });
+			continue;
+		}
+		const day = localDate(d);
+		const ids = byDay.get(day);
+		if (ids) ids.push(c.id);
+		else byDay.set(day, [c.id]);
+	}
+	const due = [
+		...learning.sort((a, b) => a.due - b.due).map((l) => l.id),
+		...[...byDay.keys()].sort().flatMap((day) => shuffle(byDay.get(day)!, rng)),
+	];
 	const fresh = newCardsToday(cards, store, newLimit, today);
-	return [...due, ...fresh].map((c) => c.id);
+	return [...due, ...fresh.map((c) => c.id)];
 }
 
 /** Every matching card, shuffled, regardless of schedule. */
 export function buildCramQueue(store: CardStore, filter: CardFilter, rng = Math.random): string[] {
-	const ids = [...store.live.values()].filter((c) => matches(c, filter)).map((c) => c.id);
-	for (let i = ids.length - 1; i > 0; i--) {
-		const j = Math.floor(rng() * (i + 1));
-		[ids[i], ids[j]] = [ids[j], ids[i]];
-	}
-	return ids;
+	return shuffle(
+		[...store.live.values()].filter((c) => matches(c, filter)).map((c) => c.id),
+		rng,
+	);
 }
 
 export interface DeckNode {
